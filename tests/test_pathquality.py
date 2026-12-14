@@ -258,9 +258,15 @@ def test_tunnel_blocked_with_nowhere_to_go_stays():
 
 def test_wary_leaves_a_spiking_primary_within_seconds():
     # Calm, the same spike waits out the 20 s hold; wary, it moves after 3 s.
-    calm = run(Selector(P, since=-1000), 0, 60, {"Ethernet": live(200), "Wi-Fi": live(70)}, "Ethernet")
+    calm = run(
+        Selector(P, since=-1000), 0, 60, {"Ethernet": live(200), "Wi-Fi": live(70)}, "Ethernet"
+    )
     wary = run(
-        Selector(P, since=-1000, wary=True), 0, 60, {"Ethernet": live(200), "Wi-Fi": live(70)}, "Ethernet"
+        Selector(P, since=-1000, wary=True),
+        0,
+        60,
+        {"Ethernet": live(200), "Wi-Fi": live(70)},
+        "Ethernet",
     )
     assert calm[0] >= P.switch_hold_s
     assert wary[0] <= P.wary_hold_s + 1
