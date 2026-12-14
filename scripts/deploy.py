@@ -42,7 +42,9 @@ ARTIFACT = ROOT / "logs" / "deploy.json"
 # "Minimize the number of simultaneous connections" (WcmSvc): 0 lets Wi-Fi stay up beside
 # Ethernet. Under Windows' default, Wi-Fi that dropped was not rejoined while Ethernet was
 # up, and the game lost its backup network (2026-12-14).
-WCM_POLICY_KEY = r"HKLM\SOFTWARE\Policies\Microsoft\Windows\WcmSvc\GroupPolicy"
+WCM_POLICY_KEY = (
+    r"HKLM\SOFTWARE\Policies\Microsoft\Windows\WcmSvc\GroupPolicy"  # pragma: allowlist secret
+)
 
 
 def task_xml(python_exe: str, script: str) -> str:

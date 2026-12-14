@@ -281,7 +281,7 @@ def test_install_keeps_wifi_beside_ethernet_with_the_policy_value_zero():
 def test_install_raises_when_the_policy_cannot_be_set(target, monkeypatch):
     monkeypatch.setattr(deploy, "is_admin", lambda: True)
     monkeypatch.setattr(deploy, "_run", FakeRun(fail="fMinimizeConnections"))
-    with pytest.raises(RuntimeError, match="fMinimizeConnections|reg add"):
+    with pytest.raises(RuntimeError, match=r"fMinimizeConnections|reg add"):
         deploy.install(
             ns(relay="5.6.7.8", peer="K", game=["Game.exe=198.51.100.0/24"]), {"steps": []}
         )

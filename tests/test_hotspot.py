@@ -1,3 +1,5 @@
+from itertools import pairwise
+
 import pytest
 
 from pathswitch import hotspot
@@ -128,7 +130,7 @@ def test_no_hotspots_listed_does_nothing():
 def test_failed_join_backs_off_doubling_to_a_ceiling():
     r = rj()
     tries = [t for t in range(0, 3000, 5) if r.choose(float(t), IDLE, IN_RANGE, True)]
-    gaps = [b - a for a, b in zip(tries, tries[1:], strict=False)]
+    gaps = [b - a for a, b in pairwise(tries)]
     assert gaps[:5] == [60, 120, 240, 480, 600]
     assert set(gaps[4:]) == {600}
 
