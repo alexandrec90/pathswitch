@@ -13,6 +13,8 @@ machine, not to the code, so they live in C:\\ProgramData\\pathswitch\\config.js
 ranges ever enter the tunnel. ``backup_daily_mb`` and ``backup_monthly_mb`` cap what backup
 networks may carry (0 never uses a backup). ``ipv6_managed`` lists the adapters whose IPv6
 is kept off unless their network needs it (default ["Wi-Fi"]; [] leaves IPv6 alone).
+``launch`` is "auto" (default: a game goes direct when the main network has been steady)
+or "relay" (always through the relay).
 Stdlib only (see pathquality.py).
 """
 
@@ -27,6 +29,7 @@ from pathswitch.usage import MB, Caps
 
 DEFAULT_PATH = Path(r"C:\ProgramData\pathswitch\config.json")
 STATE_DIR = DEFAULT_PATH.parent
+LAUNCH_MODES = ("auto", "relay")  # launchmode.AUTO, launchmode.RELAY
 
 
 @dataclass(frozen=True)
@@ -46,6 +49,9 @@ class Config:
     backup_monthly_mb: int = 3000
     # Adapters whose IPv6 is unbound unless their network needs it (pathswitch/ipv6switch.py).
     ipv6_managed: tuple[str, ...] = ("Wi-Fi",)
+    # How a game session starts (pathswitch/launchmode.py): "auto" goes direct when the
+    # main network has been steady, "relay" always routes through the relay.
+    launch: str = "auto"
 
     @property
     def caps(self) -> Caps:
@@ -108,6 +114,7 @@ def parse_config(data: object) -> Config:
         if not isinstance(value, int) or isinstance(value, bool) or value < 0:
             raise ValueError(f"{key} must be a whole number of MB, 0 or more: {value!r}")
     kwargs["ipv6_managed"] = _parse_managed(kwargs.get("ipv6_managed", list(Config.ipv6_managed)))
+    kwargs["launch"] = _parse_launch(kwargs.get("launch", Config.launch))
     return Config(**kwargs)
 
 
@@ -115,6 +122,12 @@ def _parse_managed(managed: object) -> tuple[str, ...]:
     if not isinstance(managed, list) or not all(isinstance(a, str) and a for a in managed):
         raise ValueError(f"ipv6_managed must be a list of adapter names: {managed!r}")
     return tuple(managed)
+
+
+def _parse_launch(launch: object) -> str:
+    if launch not in LAUNCH_MODES:
+        raise ValueError(f"launch must be one of {list(LAUNCH_MODES)}: {launch!r}")
+    return str(launch)
 
 
 def load_config(path: Path = DEFAULT_PATH) -> Config:

@@ -4,24 +4,21 @@ Runs as SYSTEM from a scheduled task, under the machine's Python with no virtual
 imports only the standard library and this package. Deployed by scripts/deploy.py.
 
 Every five seconds it lists the networks this PC is on (any adapter with a default
-gateway: home Ethernet, hotel Wi-Fi, a tethered phone). While a game session that started
-after the watcher is running:
+gateway: home Ethernet, hotel Wi-Fi, a tethered phone), and probes the main one once a
+second, so that a game starting knows how steady it has been (pathswitch.launchmode).
+When a game starts, it goes direct (fastest, no failover) if the main network has been
+steady for half an hour, and through the relay otherwise. While a routed session runs:
   * the game's server ranges are routed into the tunnel (nothing else ever is), provided
     the tunnel answers; on a network that blocks it the game is left on the direct path;
   * the relay is probed over every network four times a second with UDP to its
     WireGuard port (pathswitch.udpprobe; ICMP is throttled on some links and lies), and
     pathswitch.pathquality decides which one carries the tunnel;
   * a backup network is a /32 route for the relay through that adapter's gateway.
-    WireGuard roams, so the game's connection inside the tunnel survives the switch.
+    WireGuard roams, so the game's connection inside the tunnel survives the switch;
+  * after bad spells on the main network the selector is *wary*: quick to leave it.
 When the game exits, every route added is removed. --dry-run logs decisions and changes
-nothing.
-
-Two safeguards the owner can see in the tray (scripts/tray.py), both read every few seconds:
-  * the off switch (pathswitch.control): while off, every game route is removed and
-    nothing is routed;
-  * the backup data budget (pathswitch.usage): every byte a backup network carries is
-    counted, and at the daily or monthly cap backups are neither probed nor used.
-status.json (for the tray) and usage.json (the ledger) are rewritten every five seconds.
+nothing. The owner's safeguards (off switch, backup data budget) are pathswitch.guard's,
+shown in the tray (scripts/tray.py); status.json is rewritten every five seconds.
 """
 
 from __future__ import annotations
@@ -29,7 +26,6 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime as dt
-import json
 import subprocess
 import sys
 import threading
@@ -41,16 +37,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from pathswitch import usage, winnet
+from pathswitch import launchmode, winnet
 from pathswitch.config import DEFAULT_PATH, STATE_DIR, Config, load_config
-from pathswitch.control import CONTROL_PATH, read_enabled
 from pathswitch.gamewatch import GameTracker
+from pathswitch.guard import Guard, now_iso, save_json
 from pathswitch.icmp import Pinger
-from pathswitch.ipv6switch import Ipv6Switch, binding_cmd, parse_bound
 from pathswitch.pathquality import PathStats, PathWindow, Policy, Selector
 from pathswitch.udpprobe import UdpPinger
 
 PROBE_INTERVAL_S = 0.25
+IDLE_INTERVAL_S = 1.0  # the main network between routed games: its history for launches
 PROBE_TIMEOUT_MS = 1000
 TUNNEL_IDLE_INTERVAL_S = 5.0
 TUNNEL_FRESH_S = 12.0  # the tunnel counts as working at game start if it answered this recently
@@ -63,7 +59,7 @@ class Prober:
 
     ``make_pinger`` builds the probe inside the thread: UdpPinger for the networks (UDP to
     the relay's WireGuard port, the way the tunnel travels), the ICMP Pinger for the
-    tunnel itself.
+    tunnel itself. ``history`` keeps the last half hour too, for pathswitch.launchmode.
     """
 
     def __init__(
@@ -78,6 +74,7 @@ class Prober:
         self.src, self.dst, self.window, self.lock = src, dst, window, lock
         self.interval = interval
         self.make_pinger = make_pinger
+        self.history = PathWindow(launchmode.HISTORY_S)
         self.stop = threading.Event()
         threading.Thread(target=self._loop, daemon=True).start()
 
@@ -89,8 +86,10 @@ class Prober:
             if probe_due(now, last, self.interval()):
                 last = now
                 rtt = pinger.ping(self.src, self.dst, PROBE_TIMEOUT_MS)
+                sample = (time.monotonic(), None if rtt is None else float(rtt))
                 with self.lock:
-                    self.window.add(time.monotonic(), None if rtt is None else float(rtt))
+                    self.window.add(*sample)
+                    self.history.add(*sample)
             self.stop.wait(WAKE_S)
 
 
@@ -115,24 +114,15 @@ def describe(paths: list[winnet.NetPath]) -> str:
     )
 
 
-def now_iso() -> str:
-    return dt.datetime.now().isoformat(timespec="seconds")
-
-
-def save_json(path: Path, data: dict) -> None:
-    """Write beside the target and rename over it, so a reader (the tray, the checks)
-    never sees half a file."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data), encoding="utf-8")
-    tmp.replace(path)
-
-
-def load_ledger(path: Path) -> usage.Ledger:
-    try:
-        return usage.Ledger.from_json(json.loads(path.read_text(encoding="utf-8")))
-    except (OSError, ValueError):
-        return usage.Ledger()
+def game_route_cmds(cfg: Config, on: bool) -> list[list[str]]:
+    """Commands putting the game's ranges into the tunnel, or taking them back out."""
+    prefixes = list(cfg.game_prefixes)
+    allowed = [cfg.tunnel_subnet, *prefixes] if on else [cfg.tunnel_subnet]
+    route = winnet.add_route_cmd if on else winnet.delete_route_cmd
+    routes = [route(p, cfg.tunnel) for p in prefixes]
+    wg = winnet.wg_allowed_ips_cmd(cfg.wg_exe, cfg.tunnel, cfg.peer_public_key, allowed)
+    # In: WireGuard accepts the ranges before Windows sends them. Out: the reverse.
+    return [wg, *routes] if on else [*routes, wg]
 
 
 def append_stats(
@@ -158,90 +148,6 @@ def append_stats(
                     s.p90 or "",
                 ]
             )
-
-
-class Guard:
-    """The owner's two safeguards: the off switch and the backup data budget."""
-
-    def __init__(
-        self,
-        caps: usage.Caps,
-        log: Callable[[str], None],
-        dry: bool,
-        ipv6_managed: tuple[str, ...] = (),
-    ) -> None:
-        self.caps = caps
-        self.v6 = Ipv6Switch(ipv6_managed)
-        self.log = log
-        self.dry = dry
-        self.control_path = CONTROL_PATH
-        self.usage_path = STATE_DIR / "usage.json"
-        self.enabled = True
-        self.ledger = load_ledger(self.usage_path)
-        self.budget: str | None = usage.exhausted(self.ledger, caps)
-
-    def read_switch(self) -> bool:
-        """The off switch (control.py), logged when it changes."""
-        enabled = read_enabled(self.control_path, self.enabled)
-        if enabled != self.enabled:
-            self.log(
-                "SWITCH: turned on by the owner"
-                if enabled
-                else "SWITCH: turned OFF by the owner: game routes removed, nothing routed"
-            )
-            self.enabled = enabled
-        return enabled
-
-    def account(self, subinterfaces: str, backups: set[str]) -> None:
-        """Count what the backup networks carried since the last reading (usage.py), from
-        the IPv4 and IPv6 ``netsh interface ... show subinterfaces`` tables together:
-        whatever crosses a backup counts, IPv6 included, though pathswitch routes only
-        IPv4, because Windows may send IPv6 over it on its own (2026-12-13)."""
-        totals = usage.parse_subinterfaces(subinterfaces)
-        self.ledger = usage.update(
-            self.ledger, dt.date.today().isoformat(), totals, backups, self.caps
-        )
-        budget = usage.exhausted(self.ledger, self.caps)
-        if budget != self.budget:
-            self.log(f"BUDGET: {budget}: backup networks off" if budget else "BUDGET: within caps")
-            self.budget = budget
-        if not self.dry:
-            save_json(self.usage_path, {"updated": now_iso(), **self.ledger.to_json()})
-
-    def ipv6(
-        self,
-        now: float,
-        ipv6_interfaces: str,
-        ifaces: dict[str, tuple[int, bool]],
-        configs: dict[str, winnet.IfaceConfig],
-    ) -> list[list[str]]:
-        """Commands binding or unbinding IPv6 on managed adapters (ipv6switch.py), logged."""
-        changes = self.v6.changes(
-            now,
-            parse_bound(ipv6_interfaces),
-            {name: up for name, (_, up) in ifaces.items()},
-            {name for name, c in configs.items() if c.ip and c.gateway},
-            self.enabled,
-        )
-        for adapter, on in changes:
-            why = (
-                "pathswitch off"
-                if not self.enabled
-                else ("no IPv4 on this network" if on else "network has IPv4")
-            )
-            self.log(f"IPV6 {'on' if on else 'off'} for {adapter} ({why})")
-        return [binding_cmd(adapter, on) for adapter, on in changes]
-
-    def summary(self) -> dict:
-        """The safeguards' part of status.json."""
-        return {
-            "enabled": self.enabled,
-            "budget": self.budget,
-            "backup_mb_today": round(self.ledger.day_bytes / usage.MB, 1),
-            "backup_mb_month": round(self.ledger.month_bytes / usage.MB, 1),
-            "cap_mb_today": self.caps.daily_bytes // usage.MB,
-            "cap_mb_month": self.caps.monthly_bytes // usage.MB,
-        }
 
 
 @dataclass
@@ -274,6 +180,8 @@ class Watcher:
         self.status_path = STATE_DIR / "status.json"
         self.last_stats: dict[str, PathStats] = {}
         self.guard = Guard(cfg.caps, self.log, dry_run, cfg.ipv6_managed)
+        self.health = launchmode.Health()
+        self.session: str | None = None  # launchmode.DIRECT or RELAY while a game runs
 
     # ---- plumbing ----
     def log(self, msg: str) -> None:
@@ -295,13 +203,12 @@ class Watcher:
         return r.stdout
 
     def _path_interval(self, name: str | None = None) -> float:
-        """Probe a network only during a routed game, and a backup only within budget."""
-        if not self.game_on:
-            return 0.0
+        """The main network always (slowly between routed games, for launchmode's history);
+        a backup only during a routed game and within budget."""
         primary = self.paths[0].name if self.paths else None
-        if name is not None and name != primary and self.guard.budget is not None:
+        if name != primary and (not self.game_on or self.guard.budget is not None):
             return 0.0
-        return PROBE_INTERVAL_S
+        return PROBE_INTERVAL_S if self.game_on else IDLE_INTERVAL_S
 
     def _tunnel_interval(self) -> float:
         return PROBE_INTERVAL_S * 2 if self.game_on else TUNNEL_IDLE_INTERVAL_S
@@ -352,41 +259,34 @@ class Watcher:
 
     # ---- actions ----
     def start_game(self, pids: set[int], now: float) -> None:
+        """Send a new session direct or through the relay, for good (launchmode.py)."""
         if self.tunnel_silent_s(now) > TUNNEL_FRESH_S:
             self.games.skip(pids)
+            self.session = launchmode.DIRECT
             self.log(
                 f"game started (pid {sorted(pids)}) but the tunnel is not answering: "
                 "left on the direct path for this session"
             )
             return
-        self.set_game(True, now)
+        self.session = launchmode.launch_path(self.health.last, self.cfg.launch)
+        self.log(f"LAUNCH {self.session} (pid {sorted(pids)}): {self.health.last.describe()}")
+        if self.session == launchmode.DIRECT:
+            self.games.skip(pids)
+        else:
+            self.set_game(True, now)
 
     def set_game(self, on: bool, now: float) -> None:
-        cfg = self.cfg
         if on:
             self.log("GAME ON: routing game ranges into the tunnel")
-            self.run(
-                winnet.wg_allowed_ips_cmd(
-                    cfg.wg_exe,
-                    cfg.tunnel,
-                    cfg.peer_public_key,
-                    [cfg.tunnel_subnet, *cfg.game_prefixes],
-                )
-            )
-            for p in cfg.game_prefixes:
-                self.run(winnet.add_route_cmd(p, cfg.tunnel))
+            for argv in game_route_cmds(self.cfg, on=True):
+                self.run(argv)
             self.selector = Selector(self.policy, since=now)
         else:
             self.log("GAME OFF: removing game routes")
             self.selector.current = None
             self.sync_route("game ended")
-            for p in cfg.game_prefixes:
-                self.run(winnet.delete_route_cmd(p, cfg.tunnel))
-            self.run(
-                winnet.wg_allowed_ips_cmd(
-                    cfg.wg_exe, cfg.tunnel, cfg.peer_public_key, [cfg.tunnel_subnet]
-                )
-            )
+            for argv in game_route_cmds(self.cfg, on=False):
+                self.run(argv)
             with self.lock:
                 for prober in self.probers.values():
                     prober.window.clear()
@@ -423,6 +323,7 @@ class Watcher:
         if pids and tunnel_idx is not None and game_route is not None:
             self.games.adopt(pids)
             self.game_on = True
+            self.session = launchmode.RELAY
             self.selector = Selector(self.policy, since=now)
             relay_route = winnet.find_route(routes, f"{self.cfg.relay}/32")
             name = relay_route and winnet.name_for_index(self.ifaces, relay_route.if_index)
@@ -447,14 +348,16 @@ class Watcher:
         if self.dry:
             return
         self.run(["route", "delete", self.cfg.relay], change=False)
-        for p in self.cfg.game_prefixes:
-            self.run(winnet.delete_route_cmd(p, self.cfg.tunnel), change=False)
-        self.run(
-            winnet.wg_allowed_ips_cmd(
-                self.cfg.wg_exe, self.cfg.tunnel, self.cfg.peer_public_key, [self.cfg.tunnel_subnet]
-            ),
-            change=False,
-        )
+        for argv in game_route_cmds(self.cfg, on=False):
+            self.run(argv, change=False)
+
+    def primary_samples(self) -> list[launchmode.Sample]:
+        """The main network's last half hour of probes, for launchmode."""
+        prober = self.probers.get(self.paths[0].name) if self.paths else None
+        if prober is None:
+            return []
+        with self.lock:
+            return list(prober.history.samples)
 
     def write_stats(self, stats: dict[str, PathStats], primary: str | None) -> None:
         path = Path(self.cfg.log_dir) / f"pathswitch-{dt.date.today().isoformat()}.csv"
@@ -466,6 +369,8 @@ class Watcher:
         return {
             "time": now_iso(),
             "game": self.game_on,
+            "session": self.session,
+            "wary": self.health.last.wary,
             "active": self.selector.active(primary) if self.game_on else None,
             "primary": primary,
             "backups": [p.name for p in self.paths[1:]],
@@ -478,6 +383,8 @@ class Watcher:
         """One pass of the loop: each job runs when its deadline in ``due`` has come."""
         if now >= due.interfaces:
             self.refresh_interfaces()
+            if change := self.health.update(self.primary_samples(), now):
+                self.log(change)
             if not self.dry:
                 save_json(self.status_path, self.status_doc())
             due.interfaces = now + 5
@@ -494,6 +401,7 @@ class Watcher:
                 if p.name in self.probers and (p.name == primary or self.guard.budget is None)
             }
         self.last_stats = stats
+        self.selector.wary = self.health.last.wary
         _, reason = self.selector.decide(now, stats, primary, self.tunnel_silent_s(now))
         self.sync_route(reason)
         if now >= due.stats:
@@ -505,6 +413,8 @@ class Watcher:
         the off switch: while off, nothing is routed, and a game started meanwhile stays
         direct for its whole session."""
         pids = self.game_pids()
+        if not pids:
+            self.session = None
         if not self.guard.read_switch():
             if self.game_on:
                 self.set_game(False, now)

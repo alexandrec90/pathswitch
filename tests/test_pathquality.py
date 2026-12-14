@@ -251,3 +251,40 @@ def test_tunnel_silence_of_a_few_seconds_at_game_start_is_not_blocked():
 def test_tunnel_blocked_with_nowhere_to_go_stays():
     sel = Selector(P, since=-100)
     assert run(sel, 0, 10, {"Hotel": live(50)}, "Hotel", tunnel_silent=10.0) is None
+
+
+# ---- wary: the primary keeps spiking (2026-12-14) ----
+
+
+def test_wary_leaves_a_spiking_primary_within_seconds():
+    # Calm, the same spike waits out the 20 s hold; wary, it moves after 3 s.
+    calm = run(Selector(P, since=-1000), 0, 60, {"Ethernet": live(200), "Wi-Fi": live(70)}, "Ethernet")
+    wary = run(
+        Selector(P, since=-1000, wary=True), 0, 60, {"Ethernet": live(200), "Wi-Fi": live(70)}, "Ethernet"
+    )
+    assert calm[0] >= P.switch_hold_s
+    assert wary[0] <= P.wary_hold_s + 1
+    assert wary[1] == "Wi-Fi"
+
+
+def test_wary_leaves_soon_after_coming_back():
+    # Back on the primary 30 s ago: calm waits out the 120 s dwell, wary does not.
+    paths = {"Ethernet": live(200), "Wi-Fi": live(70)}
+    assert run(Selector(P, since=-30), 0, 60, paths, "Ethernet") is None
+    assert run(Selector(P, since=-30, wary=True), 0, 60, paths, "Ethernet") is not None
+
+
+def test_wary_comes_back_only_after_five_good_minutes():
+    paths = {"Ethernet": live(70), "Wi-Fi": live(60)}
+    t, current, _ = run(Selector(P, current="Wi-Fi", wary=True), 0, 600, paths, "Ethernet")
+    assert current is None
+    assert t >= P.wary_return_hold_s
+
+
+def test_timing_follows_wary():
+    assert Selector(P).timing() == (P.switch_hold_s, P.min_dwell_s, P.return_hold_s)
+    assert Selector(P, wary=True).timing() == (
+        P.wary_hold_s,
+        P.wary_dwell_s,
+        P.wary_return_hold_s,
+    )

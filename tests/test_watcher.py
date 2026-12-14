@@ -4,8 +4,10 @@ import time
 import pytest
 from scriptload import load_script
 
-from pathswitch import winnet
+from pathswitch import launchmode, usage, winnet
 from pathswitch.config import parse_config
+from pathswitch.guard import Guard, load_ledger, now_iso, save_json
+from pathswitch.ipv6switch import binding_cmd
 
 watcher = load_script("watcher", "scripts/watcher.py")
 
@@ -23,7 +25,7 @@ def w(tmp_path, monkeypatch):
     obj = watcher.Watcher(cfg, dry_run=True)
     obj.guard.control_path = tmp_path / "control.json"
     obj.guard.usage_path = tmp_path / "usage.json"
-    obj.guard.ledger = watcher.usage.Ledger()  # never this machine's real ledger
+    obj.guard.ledger = usage.Ledger()  # never this machine's real ledger
     obj.guard.budget = None
     obj.status_path = tmp_path / "status.json"
     obj.calls = []
@@ -129,6 +131,7 @@ def test_prober_fills_its_window_until_stopped():
     prober.stop.set()
     assert len(window.samples) >= 2
     assert window.samples[0][1] == 12.0
+    assert prober.history.samples[0][1] == 12.0  # kept for launchmode too
     assert pinger.calls[0] == ("10.0.0.2", "203.0.113.7", watcher.PROBE_TIMEOUT_MS)
 
 
@@ -332,11 +335,11 @@ SUBS = (
 
 def test_guard_counts_backup_bytes_and_trips_the_cap(tmp_path):
     lines = []
-    guard = watcher.Guard(
-        watcher.usage.Caps(1024 * 1024, 10 * 1024 * 1024), lines.append, dry=False
+    guard = Guard(
+        usage.Caps(1024 * 1024, 10 * 1024 * 1024), lines.append, dry=False
     )
     guard.usage_path = tmp_path / "usage.json"
-    guard.ledger = watcher.usage.Ledger()
+    guard.ledger = usage.Ledger()
     guard.budget = None
     guard.account(SUBS.format(wifi=0, eth=0), {"Phone"})
     assert guard.budget is None
@@ -370,7 +373,7 @@ def test_append_stats_writes_a_header_once(tmp_path):
 
 
 def test_now_iso_has_seconds_only():
-    assert len(watcher.now_iso()) == 19
+    assert len(now_iso()) == 19
 
 
 def test_backups_are_not_probed_or_used_over_budget(w):
@@ -380,7 +383,10 @@ def test_backups_are_not_probed_or_used_over_budget(w):
     assert w._path_interval("Phone") == 0.0
     assert w._path_interval("Hotel") == watcher.PROBE_INTERVAL_S
     w.game_on = False
-    assert w._path_interval("Hotel") == 0.0
+    w.guard.budget = None
+    # Between games the main network is probed slowly, for launchmode; a backup never.
+    assert w._path_interval("Hotel") == watcher.IDLE_INTERVAL_S
+    assert w._path_interval("Phone") == 0.0
 
 
 def test_over_budget_the_game_returns_to_the_primary(w, monkeypatch):
@@ -404,12 +410,14 @@ def test_status_doc_reports_switch_budget_and_paths(w):
     assert doc["backups"] == ["Phone"]
     assert doc["cap_mb_today"] == 500
     assert doc["active"] is None  # no game
+    assert doc["session"] is None
+    assert doc["wary"] is False
 
 
 def test_save_json_replaces_atomically(tmp_path):
     p = tmp_path / "sub" / "x.json"
-    watcher.save_json(p, {"a": 1})
-    watcher.save_json(p, {"a": 2})
+    save_json(p, {"a": 1})
+    save_json(p, {"a": 2})
     assert p.read_text(encoding="utf-8") == '{"a": 2}'
     assert not (tmp_path / "sub" / "x.json.tmp").exists()
 
@@ -422,7 +430,7 @@ def test_describe_names_each_network():
 
 def test_guard_ipv6_unbinds_wifi_on_an_ipv4_network_and_logs():
     lines = []
-    guard = watcher.Guard(watcher.usage.Caps(1, 1), lines.append, dry=True, ipv6_managed=("Wi-Fi",))
+    guard = Guard(usage.Caps(1, 1), lines.append, dry=True, ipv6_managed=("Wi-Fi",))
     v6 = "  14          55        1500  connected     Wi-Fi\n"
     ifaces = {"Wi-Fi": (14, True), "Ethernet": (6, True)}
     configs = {
@@ -430,26 +438,104 @@ def test_guard_ipv6_unbinds_wifi_on_an_ipv4_network_and_logs():
         "Ethernet": winnet.IfaceConfig("192.168.0.246", "192.168.0.0/24", "192.168.0.1", 25),
     }
     cmds = guard.ipv6(0.0, v6, ifaces, configs)
-    assert cmds == [watcher.binding_cmd("Wi-Fi", False)]
+    assert cmds == [binding_cmd("Wi-Fi", False)]
     assert lines == ["IPV6 off for Wi-Fi (network has IPv4)"]
     guard.enabled = False
-    assert guard.ipv6(1.0, "", ifaces, configs) == [watcher.binding_cmd("Wi-Fi", True)]
+    assert guard.ipv6(1.0, "", ifaces, configs) == [binding_cmd("Wi-Fi", True)]
     assert lines[-1] == "IPV6 on for Wi-Fi (pathswitch off)"
 
 
 def test_guard_ipv6_treats_a_stale_gateway_without_an_ip_as_no_ipv4():
-    guard = watcher.Guard(
-        watcher.usage.Caps(1, 1), lambda m: None, dry=True, ipv6_managed=("Wi-Fi",)
+    guard = Guard(
+        usage.Caps(1, 1), lambda m: None, dry=True, ipv6_managed=("Wi-Fi",)
     )
     stale = {"Wi-Fi": winnet.IfaceConfig(None, None, "10.97.41.207", 55)}
     assert guard.ipv6(0.0, "", {"Wi-Fi": (14, True)}, stale) == []
     assert guard.ipv6(30.0, "", {"Wi-Fi": (14, True)}, stale) == [
-        watcher.binding_cmd("Wi-Fi", True)
+        binding_cmd("Wi-Fi", True)
     ]
 
 
 def test_load_ledger_tolerates_missing_and_garbled(tmp_path):
-    assert watcher.load_ledger(tmp_path / "none.json") == watcher.usage.Ledger()
+    assert load_ledger(tmp_path / "none.json") == usage.Ledger()
     bad = tmp_path / "u.json"
     bad.write_text("{", encoding="utf-8")
-    assert watcher.load_ledger(bad) == watcher.usage.Ledger()
+    assert load_ledger(bad) == usage.Ledger()
+
+
+# ---- auto mode: direct or relay at launch (launchmode.py) ----
+
+STEADY = launchmode.Assessment(1800.0, 0, 50.0)
+SPIKY = launchmode.Assessment(1800.0, 1, 50.0)
+
+
+def test_steady_main_network_launches_direct_and_routes_nothing(w):
+    w.games.update(set())
+    w.tunnel.add(99.0, 50.0)
+    w.health.last = STEADY
+    w.start_game({42}, now=100.0)
+    assert w.game_on is False
+    assert w.calls == []
+    assert w.session == launchmode.DIRECT
+    assert w.games.update({42}) is False  # direct for the whole session
+    assert "LAUNCH direct (pid [42]): main network over the last 30 min" in w.log_path.read_text(
+        encoding="utf-8"
+    )
+
+
+def test_spiky_main_network_launches_through_the_relay(w):
+    w.tunnel.add(99.0, 50.0)
+    w.health.last = SPIKY
+    w.start_game({42}, now=100.0)
+    assert w.game_on is True
+    assert w.session == launchmode.RELAY
+    assert "LAUNCH relay" in w.log_path.read_text(encoding="utf-8")
+
+
+def test_relay_launch_mode_never_goes_direct(w):
+    w.cfg = watcher.Config(**{**w.cfg.__dict__, "launch": "relay"})
+    w.tunnel.add(99.0, 50.0)
+    w.health.last = STEADY
+    w.start_game({42}, now=100.0)
+    assert w.game_on is True
+
+
+def test_session_clears_when_the_game_exits(w, monkeypatch):
+    monkeypatch.setattr(w, "game_pids", set)
+    w.session = launchmode.DIRECT
+    w.check_game(200.0)
+    assert w.session is None
+
+
+def test_primary_samples_reads_the_main_network_history(w):
+    class Fake:
+        history = watcher.PathWindow(launchmode.HISTORY_S)
+
+    Fake.history.add(5.0, 40.0)
+    assert w.primary_samples() == []  # no prober yet
+    w.probers["Hotel"] = Fake()
+    assert w.primary_samples() == [(5.0, 40.0)]
+
+
+def test_tick_makes_the_selector_wary_after_spells(w, monkeypatch):
+    spiky = [(float(t), 200.0 if 400 <= t < 460 or 1200 <= t < 1240 else 50.0) for t in range(1800)]
+    monkeypatch.setattr(w, "refresh_interfaces", lambda: None)
+    monkeypatch.setattr(w, "check_game", lambda now: None)
+    monkeypatch.setattr(w, "write_stats", lambda *a: None)
+    monkeypatch.setattr(w, "primary_samples", lambda: spiky)
+    w.game_on = True
+    w.tick(1800.0, watcher.Deadlines())
+    assert w.health.last.wary
+    assert w.selector.wary
+    assert "WARY:" in w.log_path.read_text(encoding="utf-8")
+
+
+def test_game_route_cmds_let_wireguard_in_first_and_out_last(w):
+    on = watcher.game_route_cmds(w.cfg, on=True)
+    off = watcher.game_route_cmds(w.cfg, on=False)
+    assert on[0] == winnet.wg_allowed_ips_cmd(
+        w.cfg.wg_exe, "pathswitch", "K=", ["10.66.0.0/24", "198.51.100.0/24"]
+    )
+    assert on[1] == winnet.add_route_cmd("198.51.100.0/24", "pathswitch")
+    assert off[0] == winnet.delete_route_cmd("198.51.100.0/24", "pathswitch")
+    assert off[-1] == winnet.wg_allowed_ips_cmd(w.cfg.wg_exe, "pathswitch", "K=", ["10.66.0.0/24"])
