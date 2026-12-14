@@ -48,6 +48,9 @@ unfixable = ["RUF100"]
 # first-party tools (git, ruff, docker) via subprocess, so the bandit
 # subprocess/partial-path/urlopen warnings (S603/S607/S310) are expected.
 "scripts/**/*.py" = ["S603", "S607", "S310"]
+# The relay VM's installer, run there as root: it drives systemctl and iptables by name
+# from fixed argv lists, exactly as `scripts/**` drives its tools. Nothing it runs is input.
+"relay/setup.py" = ["S603", "S607"]
 # Skill payload scripts (`.claude/skills/*/`) are CLI tools a skill shells out to --
 # same subprocess allowances as `scripts/**`. These arrive vendored
 # from devkit, so this line must stay in step with devkit's own ruff.toml.

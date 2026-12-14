@@ -10,6 +10,7 @@ from __future__ import annotations
 import ctypes
 import ipaddress
 import sys
+from typing import Any
 
 _REPLY_SIZE = 128
 _IP_SUCCESS = 0
@@ -32,6 +33,13 @@ def parse_reply(buf: bytes) -> int | None:
 
 class Pinger:
     """One ICMP handle; one instance per thread."""
+
+    # Declared here, not inferred in __init__: off Windows mypy reads everything after the
+    # platform check as unreachable, and `ping` would then use attributes of no type.
+    _lib: Any
+    _handle: int | None
+    _data: ctypes.Array[ctypes.c_char]
+    _reply: ctypes.Array[ctypes.c_char]
 
     def __init__(self) -> None:
         if sys.platform != "win32":

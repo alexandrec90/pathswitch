@@ -1,15 +1,13 @@
-import importlib.util
-from pathlib import Path
+import threading
+import time
 
 import pytest
+from scriptload import load_script
 
 from pathswitch import winnet
 from pathswitch.config import parse_config
 
-ROOT = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("watcher", ROOT / "scripts" / "watcher.py")
-watcher = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(watcher)
+watcher = load_script("watcher", "scripts/watcher.py")
 
 
 @pytest.fixture
@@ -83,3 +81,147 @@ def test_game_off_clears_override_and_routes(w):
     assert winnet.delete_route_cmd("203.0.113.7/32", "Phone", "192.168.42.129") in w.calls
     assert winnet.delete_route_cmd("198.51.100.0/24", "pathswitch") in w.calls
     assert w.game_on is False
+
+
+class FixedPinger:
+    def __init__(self, rtt):
+        self.rtt = rtt
+        self.calls = []
+
+    def ping(self, src, dst, timeout_ms):
+        self.calls.append((src, dst, timeout_ms))
+        return self.rtt
+
+
+def test_prober_fills_its_window_until_stopped():
+    window = watcher.PathWindow(60.0)
+    pinger = FixedPinger(12)
+    prober = watcher.Prober(
+        "10.0.0.2", "203.0.113.7", window, threading.Lock(), lambda: 0.05, lambda: pinger
+    )
+    deadline = time.monotonic() + 5
+    while len(window.samples) < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    prober.stop.set()
+    assert len(window.samples) >= 2
+    assert window.samples[0][1] == 12.0
+    assert pinger.calls[0] == ("10.0.0.2", "203.0.113.7", watcher.PROBE_TIMEOUT_MS)
+
+
+def test_prober_records_a_lost_probe_as_none():
+    window = watcher.PathWindow(60.0)
+    prober = watcher.Prober(
+        "10.0.0.2", "203.0.113.7", window, threading.Lock(), lambda: 0.05, lambda: FixedPinger(None)
+    )
+    deadline = time.monotonic() + 5
+    while not window.samples and time.monotonic() < deadline:
+        time.sleep(0.01)
+    prober.stop.set()
+    assert window.samples[0][1] is None
+    assert window.last_ok is None
+
+
+def test_prober_does_not_probe_while_interval_is_zero():
+    pinger = FixedPinger(12)
+    prober = watcher.Prober(
+        "10.0.0.2",
+        "203.0.113.7",
+        watcher.PathWindow(60.0),
+        threading.Lock(),
+        lambda: 0.0,
+        lambda: pinger,
+    )
+    time.sleep(0.2)
+    prober.stop.set()
+    assert pinger.calls == []
+
+
+def test_check_game_starts_and_ends_the_session(w, monkeypatch):
+    pids = {42}
+    monkeypatch.setattr(w, "game_pids", lambda: set(pids))
+    w.games.update(set())  # nothing running at startup
+    w.tunnel.add(99.0, 50.0)
+    w.check_game(100.0)
+    assert w.game_on is True
+    pids.clear()
+    w.check_game(101.0)
+    assert w.game_on is False
+
+
+def test_tick_runs_each_job_only_when_due(w, monkeypatch):
+    seen = []
+    monkeypatch.setattr(w, "refresh_interfaces", lambda: seen.append("if"))
+    monkeypatch.setattr(w, "check_game", lambda now: seen.append("game"))
+    due = watcher.Deadlines()
+    w.tick(10.0, due)
+    assert seen == ["if", "game"]
+    assert (due.interfaces, due.game) == (15.0, 11.0)
+    seen.clear()
+    w.tick(10.5, due)
+    assert seen == []
+
+
+def test_tick_decides_and_writes_stats_during_a_game(w, monkeypatch):
+    monkeypatch.setattr(w, "refresh_interfaces", lambda: None)
+    monkeypatch.setattr(w, "check_game", lambda now: None)
+    written = []
+    monkeypatch.setattr(w, "write_stats", lambda stats, primary: written.append(primary))
+    w.game_on = True
+    due = watcher.Deadlines()
+    w.tick(10.0, due)
+    assert written == ["Hotel"]
+    assert due.stats == 70.0
+    w.tick(11.0, due)
+    assert written == ["Hotel"]
+
+
+def test_tick_idle_writes_nothing(w, monkeypatch):
+    monkeypatch.setattr(w, "refresh_interfaces", lambda: None)
+    monkeypatch.setattr(w, "check_game", lambda now: None)
+    monkeypatch.setattr(w, "write_stats", lambda *a: pytest.fail("no game, no stats"))
+    due = watcher.Deadlines()
+    w.tick(10.0, due)
+    assert due.stats == 0.0
+
+
+class FakeWatcherFactory:
+    """Stands in for the Watcher class: what its loop raises, and what it logged."""
+
+    def __init__(self):
+        self.behaviour: BaseException | None = None
+        self.logged: list[str] = []
+
+    def __call__(self, cfg, dry_run):
+        return self
+
+    def main(self):
+        if self.behaviour is not None:
+            raise self.behaviour
+
+    def log(self, msg):
+        self.logged.append(msg)
+
+
+@pytest.fixture
+def fake_watcher(monkeypatch):
+    fake = FakeWatcherFactory()
+    monkeypatch.setattr(watcher, "Watcher", fake)
+    monkeypatch.setattr(watcher, "load_config", lambda path: None)
+    return fake
+
+
+def test_main_returns_zero_when_the_loop_ends(fake_watcher):
+    assert watcher.main(["--dry-run"]) == 0
+
+
+def test_main_returns_zero_on_ctrl_c(fake_watcher):
+    fake_watcher.behaviour = KeyboardInterrupt()
+    assert watcher.main([]) == 0
+
+
+def test_main_logs_a_crash_then_reraises_it(fake_watcher):
+    fake_watcher.behaviour = RuntimeError("boom")
+    with pytest.raises(RuntimeError, match="boom"):
+        watcher.main([])
+    assert fake_watcher.logged and fake_watcher.logged[0].startswith("CRASH ")
+    assert "boom" in fake_watcher.logged[0]

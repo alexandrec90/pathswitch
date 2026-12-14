@@ -1,21 +1,25 @@
-import importlib.util
+import argparse
+import json
+import subprocess
+import types
 import xml.dom.minidom
-from pathlib import Path
 
 import pytest
+from scriptload import ROOT, load_script
 
-ROOT = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("deploy", ROOT / "scripts" / "deploy.py")
-deploy = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(deploy)
+deploy = load_script("deploy", "scripts/deploy.py")
 
 BASE = {"relay": "1.2.3.4", "peer_public_key": "OLD", "games": {"Game.exe": ["198.51.100.0/24"]}}
 
 
 def test_task_xml_is_well_formed_and_hidden_system():
     text = deploy.task_xml(r"C:\Py\python.exe", r"C:\Program Files\pathswitch\scripts\watcher.py")
-    doc = xml.dom.minidom.parseString(text.replace('encoding="UTF-16"', 'encoding="UTF-8"'))
-    get = lambda tag: doc.getElementsByTagName(tag)[0].firstChild.data  # noqa: E731
+    utf8 = text.replace('encoding="UTF-16"', 'encoding="UTF-8"')
+    doc = xml.dom.minidom.parseString(utf8)  # noqa: S318 - the XML this test just generated
+
+    def get(tag):
+        return doc.getElementsByTagName(tag)[0].firstChild.data
+
     assert get("UserId") == "S-1-5-18"
     assert get("Hidden") == "true"
     assert get("ExecutionTimeLimit") == "PT0S"
@@ -90,3 +94,127 @@ def test_source_files_lists_package_and_watcher(tmp_path):
     make_tree(tmp_path)
     names = [p.name for p in deploy.source_files(tmp_path)]
     assert names == ["a.py", "watcher.py"]
+
+
+# ---- is_admin / real_python ----
+
+
+def test_is_admin_is_false_without_windll(monkeypatch):
+    monkeypatch.setattr(deploy, "ctypes", types.SimpleNamespace())
+    assert deploy.is_admin() is False
+
+
+def test_is_admin_reads_shell32(monkeypatch):
+    shell32 = types.SimpleNamespace(IsUserAnAdmin=lambda: 1)
+    fake = types.SimpleNamespace(windll=types.SimpleNamespace(shell32=shell32))
+    monkeypatch.setattr(deploy, "ctypes", fake)
+    assert deploy.is_admin() is True
+
+
+def test_real_python_prefers_the_base_interpreter(tmp_path, monkeypatch):
+    (tmp_path / "python.exe").write_bytes(b"")
+    monkeypatch.setattr(deploy.sys, "base_prefix", str(tmp_path))
+    assert deploy.real_python() == str(tmp_path / "python.exe")
+
+
+def test_real_python_falls_back_to_the_running_interpreter(tmp_path, monkeypatch):
+    monkeypatch.setattr(deploy.sys, "base_prefix", str(tmp_path / "none"))
+    assert deploy.real_python() == str(deploy.Path(deploy.sys.executable).resolve())
+
+
+# ---- register_task / install / main ----
+
+
+class FakeRun:
+    """Stands in for `_run`: records each argv and fails the ones naming `fail`."""
+
+    def __init__(self, fail=None):
+        self.fail = fail
+        self.calls = []
+
+    def __call__(self, argv):
+        self.calls.append(argv)
+        code = 1 if self.fail and self.fail in argv else 0
+        return subprocess.CompletedProcess(argv, code, stdout="out", stderr="err")
+
+
+def test_register_task_creates_then_runs(monkeypatch, tmp_path):
+    run = FakeRun()
+    monkeypatch.setattr(deploy, "_run", run)
+    deploy.register_task(tmp_path / "watcher.py")
+    assert [c[1] for c in run.calls] == ["/Create", "/Run"]
+
+
+@pytest.mark.parametrize("step", ["/Create", "/Run"])
+def test_register_task_raises_when_schtasks_fails(monkeypatch, tmp_path, step):
+    monkeypatch.setattr(deploy, "_run", FakeRun(fail=step))
+    with pytest.raises(RuntimeError, match=f"schtasks {step} failed: outerr"):
+        deploy.register_task(tmp_path / "watcher.py")
+
+
+def ns(relay=None, peer=None, game=None):
+    return argparse.Namespace(relay=relay, peer=peer, game=game)
+
+
+@pytest.fixture
+def target(tmp_path, monkeypatch):
+    """Install, config and artifact paths under tmp_path, schtasks stubbed out."""
+    monkeypatch.setattr(deploy, "INSTALL_DIR", tmp_path / "install")
+    monkeypatch.setattr(deploy, "DEFAULT_PATH", tmp_path / "data" / "config.json")
+    monkeypatch.setattr(deploy, "ARTIFACT", tmp_path / "logs" / "deploy.json")
+    run = FakeRun()
+    monkeypatch.setattr(deploy, "_run", run)
+    return run
+
+
+def test_install_refuses_without_elevation(target, monkeypatch):
+    monkeypatch.setattr(deploy, "is_admin", lambda: False)
+    with pytest.raises(PermissionError):
+        deploy.install(ns(), {"steps": []})
+    assert target.calls == []
+
+
+def test_install_writes_config_copies_and_registers(target, monkeypatch):
+    monkeypatch.setattr(deploy, "is_admin", lambda: True)
+    report: dict = {"steps": []}
+    deploy.install(ns(relay="5.6.7.8", peer="K", game=["Game.exe=198.51.100.0/24"]), report)
+    cfg = json.loads(deploy.DEFAULT_PATH.read_text("utf-8"))
+    assert cfg["relay"] == "5.6.7.8"
+    assert (deploy.INSTALL_DIR / "scripts" / "watcher.py").exists()
+    assert (deploy.INSTALL_DIR / "pathswitch" / "pathquality.py").exists()
+    assert [c[1] for c in target.calls if c[0] == "schtasks"] == ["/End", "/Create", "/Run"]
+    assert report["steps"][-1] == "task pathswitch registered and started"
+
+
+def test_main_does_nothing_when_already_installed(target):
+    deploy.INSTALL_DIR.mkdir(parents=True)
+    (deploy.INSTALL_DIR / "VERSION").write_text(deploy.source_hash(ROOT), encoding="utf-8")
+    assert deploy.main([]) == 0
+    report = json.loads(deploy.ARTIFACT.read_text("utf-8"))
+    assert report["steps"] == ["already installed; nothing to do"]
+    assert target.calls == []
+
+
+def test_main_stamps_the_version_after_an_install(target, monkeypatch):
+    monkeypatch.setattr(deploy, "install", lambda args, report: deploy.INSTALL_DIR.mkdir())
+    assert deploy.main(["--relay", "5.6.7.8"]) == 0
+    assert (deploy.INSTALL_DIR / "VERSION").read_text("utf-8") == deploy.source_hash(ROOT)
+    assert json.loads(deploy.ARTIFACT.read_text("utf-8"))["ok"] is True
+
+
+def test_main_reports_a_failed_install_in_the_artifact(target, monkeypatch):
+    monkeypatch.setattr(deploy, "is_admin", lambda: False)
+    assert deploy.main([]) == 1
+    report = json.loads(deploy.ARTIFACT.read_text("utf-8"))
+    assert report["ok"] is False
+    assert "PermissionError" in report["error"]
+    assert not (deploy.INSTALL_DIR / "VERSION").exists()
+
+
+def test_main_lets_an_unexpected_error_through(target, monkeypatch):
+    def broken(args, report):
+        raise KeyError("bug")
+
+    monkeypatch.setattr(deploy, "install", broken)
+    with pytest.raises(KeyError):
+        deploy.main([])

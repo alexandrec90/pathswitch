@@ -1,10 +1,12 @@
+import ctypes
 import json
 
 import pytest
 
 from pathswitch.config import load_config, parse_config
 from pathswitch.gamewatch import GameTracker
-from pathswitch.icmp import addr_to_dword, parse_reply
+from pathswitch import icmp
+from pathswitch.icmp import Pinger, addr_to_dword, parse_reply
 
 # ---- GameTracker ----
 
@@ -145,3 +147,49 @@ def test_parse_reply_failure_status():
 def test_parse_reply_short_buffer():
     with pytest.raises(ValueError):
         parse_reply(b"\x00" * 8)
+
+
+# ---- Pinger ----
+
+
+def test_pinger_refuses_other_platforms(monkeypatch):
+    monkeypatch.setattr(icmp.sys, "platform", "linux")
+    with pytest.raises(OSError, match="Windows-only"):
+        Pinger()
+
+
+class FakeIpHelper:
+    """IcmpSendEcho2Ex: answers with ``n`` replies and writes ``data`` into the buffer."""
+
+    def __init__(self, n, data=b""):
+        self.n, self.data, self.args = n, data, None
+
+    def IcmpSendEcho2Ex(self, *args):
+        self.args = args
+        ctypes.memmove(args[9], self.data, len(self.data))
+        return self.n
+
+
+def bare_pinger(lib):
+    p = object.__new__(Pinger)
+    p._lib, p._handle = lib, 7
+    p._data = ctypes.create_string_buffer(8)
+    p._reply = ctypes.create_string_buffer(128)
+    return p
+
+
+def test_pinger_ping_reads_the_rtt_from_the_reply():
+    lib = FakeIpHelper(1, reply(0, 23))
+    assert bare_pinger(lib).ping("10.0.0.2", "203.0.113.7", 900) == 23
+    assert lib.args[0] == 7
+    assert lib.args[4:6] == (addr_to_dword("10.0.0.2"), addr_to_dword("203.0.113.7"))
+    assert lib.args[-1] == 900
+
+
+def test_pinger_ping_no_reply_is_none():
+    assert bare_pinger(FakeIpHelper(0)).ping("10.0.0.2", "203.0.113.7", 900) is None
+
+
+def test_pinger_ping_failed_status_is_none():
+    lib = FakeIpHelper(1, reply(11010, 0))
+    assert bare_pinger(lib).ping("10.0.0.2", "203.0.113.7", 900) is None
