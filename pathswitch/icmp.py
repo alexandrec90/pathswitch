@@ -41,9 +41,18 @@ class Pinger:
         f = self._lib.IcmpSendEcho2Ex
         f.restype = ctypes.c_uint32
         f.argtypes = [
-            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
-            ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint16,
-            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+            ctypes.c_uint16,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
         ]
         self._handle = self._lib.IcmpCreateFile()
         self._data = ctypes.create_string_buffer(8)
@@ -51,9 +60,18 @@ class Pinger:
 
     def ping(self, src: str, dst: str, timeout_ms: int) -> int | None:
         n = self._lib.IcmpSendEcho2Ex(
-            self._handle, None, None, None,
-            addr_to_dword(src), addr_to_dword(dst),
-            self._data, 8, None, self._reply, _REPLY_SIZE, timeout_ms,
+            self._handle,
+            None,
+            None,
+            None,
+            addr_to_dword(src),
+            addr_to_dword(dst),
+            self._data,
+            8,
+            None,
+            self._reply,
+            _REPLY_SIZE,
+            timeout_ms,
         )
         if n == 0:
             return None

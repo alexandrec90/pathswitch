@@ -152,10 +152,16 @@ def main() -> int:
 
         # Stop the old watcher first; the new one adopts any routed game it left.
         _run(["schtasks", "/End", "/TN", TASK_NAME])
-        _run(["powershell", "-NoProfile", "-Command",
-              "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and "
-              "$_.CommandLine -like '*pathswitch*watcher.py*' } | "
-              "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"])
+        _run(
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and "
+                "$_.CommandLine -like '*pathswitch*watcher.py*' } | "
+                "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }",
+            ]
+        )
         report["steps"].append("stopped old watcher")
 
         pkg = INSTALL_DIR / "pathswitch"

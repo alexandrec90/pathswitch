@@ -165,10 +165,7 @@ class Selector:
         others = {k: v for k, v in paths.items() if k != act and k not in banned}
 
         on_path_s = now - self.since
-        if (
-            min(tunnel_silent_s, on_path_s) >= p.tunnel_dead_s
-            and alive(a, now, p.outage_s)
-        ):
+        if min(tunnel_silent_s, on_path_s) >= p.tunnel_dead_s and alive(a, now, p.outage_s):
             target = self._best_alive(now, others, primary)
             if target is not None:
                 self._banned[act] = now + p.ban_s

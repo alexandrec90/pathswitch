@@ -55,9 +55,15 @@ class Prober:
     tunnel itself.
     """
 
-    def __init__(self, src: str, dst: str, window: PathWindow, lock: threading.Lock,
-                 interval: Callable[[], float],
-                 make_pinger: Callable[[], Pinger | UdpPinger] = UdpPinger) -> None:
+    def __init__(
+        self,
+        src: str,
+        dst: str,
+        window: PathWindow,
+        lock: threading.Lock,
+        interval: Callable[[], float],
+        make_pinger: Callable[[], Pinger | UdpPinger] = UdpPinger,
+    ) -> None:
         self.src, self.dst, self.window, self.lock = src, dst, window, lock
         self.interval = interval
         self.make_pinger = make_pinger
@@ -124,15 +130,22 @@ class Watcher:
     # ---- state refresh ----
     def refresh_interfaces(self) -> None:
         self.ifaces = winnet.parse_netsh_interfaces(
-            self.run(["netsh", "interface", "ipv4", "show", "interfaces"], change=False))
+            self.run(["netsh", "interface", "ipv4", "show", "interfaces"], change=False)
+        )
         configs = winnet.parse_netsh_config(
-            self.run(["netsh", "interface", "ipv4", "show", "config"], change=False))
+            self.run(["netsh", "interface", "ipv4", "show", "config"], change=False)
+        )
         paths = winnet.usable_paths(configs, self.ifaces, exclude={self.cfg.tunnel})
         if [(p.name, p.ip, p.gateway) for p in paths] != [
-                (p.name, p.ip, p.gateway) for p in self.paths]:
-            self.log("networks: " + (", ".join(
-                f"{p.name} {p.ip} via {p.gateway} (metric {p.metric})" for p in paths)
-                or "none"))
+            (p.name, p.ip, p.gateway) for p in self.paths
+        ]:
+            self.log(
+                "networks: "
+                + (
+                    ", ".join(f"{p.name} {p.ip} via {p.gateway} (metric {p.metric})" for p in paths)
+                    or "none"
+                )
+            )
         self.paths = paths
         wanted = {p.name: p.ip for p in paths}
         for name, prober in list(self.probers.items()):
@@ -141,8 +154,13 @@ class Watcher:
                 del self.probers[name]
         for name, ip in wanted.items():
             if name not in self.probers:
-                self.probers[name] = Prober(ip, self.cfg.relay, PathWindow(self.policy.window_s),
-                                            self.lock, self._path_interval)
+                self.probers[name] = Prober(
+                    ip,
+                    self.cfg.relay,
+                    PathWindow(self.policy.window_s),
+                    self.lock,
+                    self._path_interval,
+                )
 
     def game_pids(self) -> set[int]:
         out = self.run(["tasklist", "/FO", "CSV", "/NH"], change=False)
@@ -157,8 +175,10 @@ class Watcher:
     def start_game(self, pids: set[int], now: float) -> None:
         if self.tunnel_silent_s(now) > TUNNEL_FRESH_S:
             self.games.skip(pids)
-            self.log(f"game started (pid {sorted(pids)}) but the tunnel is not answering: "
-                     "left on the direct path for this session")
+            self.log(
+                f"game started (pid {sorted(pids)}) but the tunnel is not answering: "
+                "left on the direct path for this session"
+            )
             return
         self.set_game(True, now)
 
@@ -166,8 +186,14 @@ class Watcher:
         cfg = self.cfg
         if on:
             self.log("GAME ON: routing game ranges into the tunnel")
-            self.run(winnet.wg_allowed_ips_cmd(cfg.wg_exe, cfg.tunnel, cfg.peer_public_key,
-                                               [cfg.tunnel_subnet, *cfg.game_prefixes]))
+            self.run(
+                winnet.wg_allowed_ips_cmd(
+                    cfg.wg_exe,
+                    cfg.tunnel,
+                    cfg.peer_public_key,
+                    [cfg.tunnel_subnet, *cfg.game_prefixes],
+                )
+            )
             for p in cfg.game_prefixes:
                 self.run(winnet.add_route_cmd(p, cfg.tunnel))
             self.selector = Selector(self.policy, since=now)
@@ -177,8 +203,11 @@ class Watcher:
             self.sync_route("game ended")
             for p in cfg.game_prefixes:
                 self.run(winnet.delete_route_cmd(p, cfg.tunnel))
-            self.run(winnet.wg_allowed_ips_cmd(cfg.wg_exe, cfg.tunnel, cfg.peer_public_key,
-                                               [cfg.tunnel_subnet]))
+            self.run(
+                winnet.wg_allowed_ips_cmd(
+                    cfg.wg_exe, cfg.tunnel, cfg.peer_public_key, [cfg.tunnel_subnet]
+                )
+            )
             with self.lock:
                 for prober in self.probers.values():
                     prober.window.clear()
@@ -193,8 +222,10 @@ class Watcher:
         if want == self.override:
             return
         primary = self.paths[0].name if self.paths else "none"
-        self.log(f"PATH -> {want[0] if want else primary + ' (primary)'}"
-                 + (f" ({reason})" if reason else ""))
+        self.log(
+            f"PATH -> {want[0] if want else primary + ' (primary)'}"
+            + (f" ({reason})" if reason else "")
+        )
         if self.override is not None:
             self.run(winnet.delete_route_cmd(relay, *self.override))
         if want is not None:
@@ -204,7 +235,8 @@ class Watcher:
     def startup(self, now: float) -> None:
         """Adopt a routed session left by a previous watcher, else clear its leftovers."""
         routes = winnet.parse_netsh_routes(
-            self.run(["netsh", "interface", "ipv4", "show", "route"], change=False))
+            self.run(["netsh", "interface", "ipv4", "show", "route"], change=False)
+        )
         pids = self.game_pids()
         tunnel_idx = self.ifaces.get(self.cfg.tunnel, (None, False))[0]
         game_route = winnet.find_route(routes, self.cfg.game_prefixes[0], tunnel_idx)
@@ -217,14 +249,18 @@ class Watcher:
             if relay_route is not None and name:
                 self.override = (name, relay_route.target)
                 self.selector.current = name
-            self.log(f"adopted running routed game session (pid {sorted(pids)}, "
-                     f"path {self.selector.current or 'primary'})")
+            self.log(
+                f"adopted running routed game session (pid {sorted(pids)}, "
+                f"path {self.selector.current or 'primary'})"
+            )
             return
         self.cleanup_leftovers()
         self.games.update(pids)
         if self.games.preexisting:
-            self.log(f"game already running (pid {sorted(self.games.preexisting)}): left alone; "
-                     "routing applies from the next launch")
+            self.log(
+                f"game already running (pid {sorted(self.games.preexisting)}): left alone; "
+                "routing applies from the next launch"
+            )
 
     def cleanup_leftovers(self) -> None:
         # A crashed earlier run may have left routes behind; remove them quietly.
@@ -233,9 +269,12 @@ class Watcher:
         self.run(["route", "delete", self.cfg.relay], change=False)
         for p in self.cfg.game_prefixes:
             self.run(winnet.delete_route_cmd(p, self.cfg.tunnel), change=False)
-        self.run(winnet.wg_allowed_ips_cmd(self.cfg.wg_exe, self.cfg.tunnel,
-                                           self.cfg.peer_public_key, [self.cfg.tunnel_subnet]),
-                 change=False)
+        self.run(
+            winnet.wg_allowed_ips_cmd(
+                self.cfg.wg_exe, self.cfg.tunnel, self.cfg.peer_public_key, [self.cfg.tunnel_subnet]
+            ),
+            change=False,
+        )
 
     def write_stats(self, stats: dict[str, PathStats], primary: str | None) -> None:
         day = dt.date.today().isoformat()
@@ -248,10 +287,25 @@ class Watcher:
             if new:
                 w.writerow(["time", "path", "active", "primary", "n", "loss", "p50", "p90"])
             for name, s in stats.items():
-                w.writerow([stamp, name, int(name == active), int(name == primary),
-                            s.samples, f"{s.loss:.3f}", s.p50 or "", s.p90 or ""])
-        status = {"time": stamp, "game": self.game_on, "active": active, "primary": primary,
-                  "paths": {k: v.__dict__ for k, v in stats.items()}}
+                w.writerow(
+                    [
+                        stamp,
+                        name,
+                        int(name == active),
+                        int(name == primary),
+                        s.samples,
+                        f"{s.loss:.3f}",
+                        s.p50 or "",
+                        s.p90 or "",
+                    ]
+                )
+        status = {
+            "time": stamp,
+            "game": self.game_on,
+            "active": active,
+            "primary": primary,
+            "paths": {k: v.__dict__ for k, v in stats.items()},
+        }
         if not self.dry:
             self.status_path.parent.mkdir(parents=True, exist_ok=True)
             self.status_path.write_text(json.dumps(status), encoding="utf-8")
@@ -259,11 +313,19 @@ class Watcher:
     # ---- main loop ----
     def main(self) -> None:
         self.refresh_interfaces()
-        self.tunnel_prober = Prober(self.cfg.tunnel_ip, self.cfg.tunnel_peer_ip, self.tunnel,
-                                    self.lock, self._tunnel_interval, Pinger)
+        self.tunnel_prober = Prober(
+            self.cfg.tunnel_ip,
+            self.cfg.tunnel_peer_ip,
+            self.tunnel,
+            self.lock,
+            self._tunnel_interval,
+            Pinger,
+        )
         self.startup(time.monotonic())
-        self.log(f"start (dry={self.dry}, relay={self.cfg.relay}, "
-                 f"games={', '.join(self.cfg.game_images)})")
+        self.log(
+            f"start (dry={self.dry}, relay={self.cfg.relay}, "
+            f"games={', '.join(self.cfg.game_images)})"
+        )
         next_if = next_game = next_stats = 0.0
         try:
             while True:
@@ -282,10 +344,12 @@ class Watcher:
                 if self.game_on:
                     primary = self.paths[0].name if self.paths else None
                     with self.lock:
-                        stats = {p.name: self.probers[p.name].window.stats(now)
-                                 for p in self.paths if p.name in self.probers}
-                    _, reason = self.selector.decide(now, stats, primary,
-                                                     self.tunnel_silent_s(now))
+                        stats = {
+                            p.name: self.probers[p.name].window.stats(now)
+                            for p in self.paths
+                            if p.name in self.probers
+                        }
+                    _, reason = self.selector.decide(now, stats, primary, self.tunnel_silent_s(now))
                     self.sync_route(reason)
                     if now >= next_stats:
                         self.write_stats(stats, primary)

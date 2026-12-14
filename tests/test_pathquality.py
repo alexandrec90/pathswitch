@@ -39,6 +39,7 @@ def run(sel, start, end, paths, primary, tunnel_silent=0.0, step=1.0):
 
 # ---- percentile / window ----
 
+
 def test_percentile_picks_nearest_rank():
     assert percentile([10, 20, 30, 40, 50], 50) == 30
     assert percentile([10, 20, 30, 40, 50], 90) == 50
@@ -82,6 +83,7 @@ def test_alive_uses_last_reply():
 
 # ---- outage ----
 
+
 def test_primary_outage_moves_to_live_backup_at_once():
     sel = Selector(P)
     res = run(sel, 0, 10, {"Ethernet": dead(), "Wi-Fi": live(80)}, "Ethernet")
@@ -116,6 +118,7 @@ def test_outage_with_dead_primary_picks_best_live_backup():
 
 # ---- quality ----
 
+
 def test_small_difference_never_switches():
     sel = Selector(P)
     assert run(sel, 0, 600, {"Ethernet": live(80), "Wi-Fi": live(60)}, "Ethernet") is None
@@ -145,19 +148,18 @@ def test_margin_alone_is_not_enough_without_ratio():
 
 def test_quality_picks_best_of_many():
     sel = Selector(P, since=-1000)
-    res = run(sel, 0, 100,
-              {"Hotel": live(250), "Phone": live(100), "USB": live(50)}, "Hotel")
+    res = run(sel, 0, 100, {"Hotel": live(250), "Phone": live(100), "USB": live(50)}, "Hotel")
     assert res[1] == "USB"
 
 
 def test_backup_to_backup_on_quality():
     sel = Selector(P, current="Phone", since=-1000)
-    res = run(sel, 0, 100,
-              {"Hotel": live(400), "Phone": live(200), "USB": live(50)}, "Hotel")
+    res = run(sel, 0, 100, {"Hotel": live(400), "Phone": live(200), "USB": live(50)}, "Hotel")
     assert res[1] == "USB"
 
 
 # ---- return ----
+
 
 def test_returns_to_primary_when_good_enough_for_a_minute():
     sel = Selector(P, current="Wi-Fi")
@@ -173,6 +175,7 @@ def test_does_not_return_while_primary_still_worse():
 
 
 # ---- network changes ----
+
 
 def test_backup_disappearing_returns_home():
     sel = Selector(P, current="Wi-Fi")
@@ -195,6 +198,7 @@ def test_no_networks_at_all_changes_nothing():
 
 # ---- tunnel blocked ----
 
+
 def test_tunnel_blocked_moves_off_and_bans_path():
     sel = Selector(P, since=-100)
     res = run(sel, 0, 10, {"Hotel": live(50), "Phone": live(90)}, "Hotel", tunnel_silent=10.0)
@@ -214,8 +218,17 @@ def test_ban_expires():
 
 def test_tunnel_silence_right_after_a_switch_is_not_blamed_on_new_path():
     sel = Selector(P, since=0.0)
-    assert run(sel, 0, P.tunnel_dead_s - 1, {"Hotel": live(50), "Phone": live(90)}, "Hotel",
-               tunnel_silent=100.0) is None
+    assert (
+        run(
+            sel,
+            0,
+            P.tunnel_dead_s - 1,
+            {"Hotel": live(50), "Phone": live(90)},
+            "Hotel",
+            tunnel_silent=100.0,
+        )
+        is None
+    )
 
 
 def test_tunnel_blocked_with_nowhere_to_go_stays():

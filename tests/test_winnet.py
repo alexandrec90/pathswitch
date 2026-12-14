@@ -68,8 +68,10 @@ def test_parse_config_reads_every_interface():
 
 
 def test_parse_config_adds_gateway_metric():
-    text = ('Configuration for interface "X"\n    IP Address: 10.1.1.2\n'
-            "    Default Gateway: 10.1.1.1\n    Gateway Metric: 10\n    InterfaceMetric: 35\n")
+    text = (
+        'Configuration for interface "X"\n    IP Address: 10.1.1.2\n'
+        "    Default Gateway: 10.1.1.1\n    Gateway Metric: 10\n    InterfaceMetric: 35\n"
+    )
     assert winnet.parse_netsh_config(text)["X"].metric == 45
 
 
@@ -85,8 +87,9 @@ def test_parse_interfaces():
 
 
 def test_usable_paths_from_real_capture_is_ethernet_only():
-    paths = winnet.usable_paths(winnet.parse_netsh_config(CONFIG),
-                                winnet.parse_netsh_interfaces(INTERFACES), {"pathswitch"})
+    paths = winnet.usable_paths(
+        winnet.parse_netsh_config(CONFIG), winnet.parse_netsh_interfaces(INTERFACES), {"pathswitch"}
+    )
     assert paths == [winnet.NetPath("Ethernet", 7, "192.168.0.246", "192.168.0.1", 25)]
 
 
@@ -136,11 +139,11 @@ def test_usable_paths_keeps_different_networks_with_same_gateway_address():
     assert len(winnet.usable_paths(configs, ifaces)) == 2
 
 
-TASKLIST = '''"System Idle Process","0","Services","0","8 K"
+TASKLIST = """"System Idle Process","0","Services","0","8 K"
 "D2R.exe","10696","Console","1","3,145,728 K"
 "game.EXE","222","Console","1","1 K"
 "chrome.exe","4","Console","1","1 K"
-'''
+"""
 
 
 def test_parse_tasklist_filters_images_case_insensitively():
@@ -176,12 +179,26 @@ def test_name_for_index():
 
 def test_route_commands():
     assert winnet.add_route_cmd("1.2.3.4/32", "Wi-Fi", "10.0.0.1") == [
-        "netsh", "interface", "ipv4", "add", "route", "1.2.3.4/32", "Wi-Fi", "10.0.0.1",
-        "metric=1", "store=active"]
+        "netsh",
+        "interface",
+        "ipv4",
+        "add",
+        "route",
+        "1.2.3.4/32",
+        "Wi-Fi",
+        "10.0.0.1",
+        "metric=1",
+        "store=active",
+    ]
     assert winnet.add_route_cmd("34.0.0.0/8", "pathswitch")[-3:] == [
-        "pathswitch", "metric=1", "store=active"]
+        "pathswitch",
+        "metric=1",
+        "store=active",
+    ]
     assert winnet.delete_route_cmd("1.2.3.4/32", "Wi-Fi", "10.0.0.1")[-2:] == [
-        "10.0.0.1", "store=active"]
+        "10.0.0.1",
+        "store=active",
+    ]
 
 
 def test_route_commands_reject_bad_input():
@@ -193,6 +210,13 @@ def test_route_commands_reject_bad_input():
 
 def test_wg_allowed_ips_cmd():
     assert winnet.wg_allowed_ips_cmd("wg", "pathswitch", "K=", ["10.66.0.0/24", "34.0.0.0/8"]) == [
-        "wg", "set", "pathswitch", "peer", "K=", "allowed-ips", "10.66.0.0/24,34.0.0.0/8"]
+        "wg",
+        "set",
+        "pathswitch",
+        "peer",
+        "K=",
+        "allowed-ips",
+        "10.66.0.0/24,34.0.0.0/8",
+    ]
     with pytest.raises(ValueError):
         winnet.wg_allowed_ips_cmd("wg", "t", "K=", [])

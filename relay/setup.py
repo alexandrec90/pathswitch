@@ -45,10 +45,25 @@ WantedBy=multi-user.target
 def redirect_rule() -> list[str]:
     """nat PREROUTING rule spec (without -A/-C) sending probes to the echo port."""
     return [
-        "PREROUTING", "-p", "udp", "--dport", str(WG_PORT),
-        "-m", "string", "--algo", "bm", "--string", MAGIC,
-        "--from", str(UDP_PAYLOAD_OFFSET), "--to", str(UDP_PAYLOAD_OFFSET + len(MAGIC)),
-        "-j", "REDIRECT", "--to-ports", str(ECHO_PORT),
+        "PREROUTING",
+        "-p",
+        "udp",
+        "--dport",
+        str(WG_PORT),
+        "-m",
+        "string",
+        "--algo",
+        "bm",
+        "--string",
+        MAGIC,
+        "--from",
+        str(UDP_PAYLOAD_OFFSET),
+        "--to",
+        str(UDP_PAYLOAD_OFFSET + len(MAGIC)),
+        "-j",
+        "REDIRECT",
+        "--to-ports",
+        str(ECHO_PORT),
     ]
 
 

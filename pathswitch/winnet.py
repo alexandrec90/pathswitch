@@ -149,9 +149,7 @@ def parse_netsh_routes(text: str) -> list[Route]:
 
 def find_route(routes: list[Route], prefix: str, if_index: int | None = None) -> Route | None:
     want = _prefix(prefix)
-    return next(
-        (r for r in routes if r.prefix == want and if_index in (None, r.if_index)), None
-    )
+    return next((r for r in routes if r.prefix == want and if_index in (None, r.if_index)), None)
 
 
 def name_for_index(ifaces: dict[str, tuple[int, bool]], index: int) -> str | None:
@@ -180,4 +178,12 @@ def delete_route_cmd(prefix: str, iface: str, gateway: str | None = None) -> lis
 def wg_allowed_ips_cmd(wg_exe: str, tunnel: str, peer: str, prefixes: list[str]) -> list[str]:
     if not prefixes:
         raise ValueError("a peer needs at least one allowed prefix")
-    return [wg_exe, "set", tunnel, "peer", peer, "allowed-ips", ",".join(_prefix(p) for p in prefixes)]
+    return [
+        wg_exe,
+        "set",
+        tunnel,
+        "peer",
+        peer,
+        "allowed-ips",
+        ",".join(_prefix(p) for p in prefixes),
+    ]

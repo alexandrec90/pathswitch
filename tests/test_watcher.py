@@ -14,10 +14,14 @@ spec.loader.exec_module(watcher)
 
 @pytest.fixture
 def w(tmp_path, monkeypatch):
-    cfg = parse_config({
-        "relay": "203.0.113.7", "peer_public_key": "K=",
-        "games": {"Game.exe": ["198.51.100.0/24"]}, "log_dir": str(tmp_path),
-    })
+    cfg = parse_config(
+        {
+            "relay": "203.0.113.7",
+            "peer_public_key": "K=",
+            "games": {"Game.exe": ["198.51.100.0/24"]},
+            "log_dir": str(tmp_path),
+        }
+    )
     obj = watcher.Watcher(cfg, dry_run=True)
     obj.calls = []
     monkeypatch.setattr(obj, "run", lambda argv, change=True: obj.calls.append(argv) or "")

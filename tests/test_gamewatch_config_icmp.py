@@ -129,7 +129,9 @@ def test_addr_to_dword_rejects_ipv6():
 
 
 def reply(status, rtt):
-    return b"\x01\x01\x01\x01" + status.to_bytes(4, "little") + rtt.to_bytes(4, "little") + bytes(20)
+    return (
+        b"\x01\x01\x01\x01" + status.to_bytes(4, "little") + rtt.to_bytes(4, "little") + bytes(20)
+    )
 
 
 def test_parse_reply_success():

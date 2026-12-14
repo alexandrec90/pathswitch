@@ -32,7 +32,9 @@ def test_task_xml_escapes_markup():
 
 def test_parse_game():
     assert deploy.parse_game("Game.exe=1.2.3.0/24, 5.6.0.0/16") == (
-        "Game.exe", ["1.2.3.0/24", "5.6.0.0/16"])
+        "Game.exe",
+        ["1.2.3.0/24", "5.6.0.0/16"],
+    )
 
 
 @pytest.mark.parametrize("spec", ["Game.exe", "=1.2.3.0/24", "Game.exe=", "Game.exe=,"])
@@ -50,8 +52,9 @@ def test_build_config_merges_and_validates():
 
 
 def test_build_config_game_flag_replaces_one_game_keeps_others():
-    cfg = deploy.build_config(dict(BASE), None, None,
-                              ["Other.exe=203.0.113.0/24", "Game.exe=192.0.2.0/24"])
+    cfg = deploy.build_config(
+        dict(BASE), None, None, ["Other.exe=203.0.113.0/24", "Game.exe=192.0.2.0/24"]
+    )
     assert cfg["games"] == {"Game.exe": ["192.0.2.0/24"], "Other.exe": ["203.0.113.0/24"]}
 
 

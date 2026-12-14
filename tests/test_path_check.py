@@ -12,8 +12,16 @@ FIELDS = ["time", "path", "active", "primary", "n", "loss", "p50", "p90"]
 
 
 def row(t, path, active, p90, loss="0.000", n="120"):
-    return {"time": t, "path": path, "active": "1" if active else "0", "primary": "0",
-            "n": n, "loss": loss, "p50": p90, "p90": p90}
+    return {
+        "time": t,
+        "path": path,
+        "active": "1" if active else "0",
+        "primary": "0",
+        "n": n,
+        "loss": loss,
+        "p50": p90,
+        "p90": p90,
+    }
 
 
 def test_score_matches_watcher():
@@ -24,8 +32,10 @@ def test_score_matches_watcher():
 
 def test_judge_counts_minutes_on_clearly_worse_network():
     rows = [
-        row("t1", "Ethernet", True, "50"), row("t1", "Wi-Fi", False, "60"),
-        row("t2", "Ethernet", True, "200"), row("t2", "Wi-Fi", False, "60"),
+        row("t1", "Ethernet", True, "50"),
+        row("t1", "Wi-Fi", False, "60"),
+        row("t2", "Ethernet", True, "200"),
+        row("t2", "Wi-Fi", False, "60"),
     ]
     assert path_check.judge(rows) == (2, 1, 2)
 
@@ -42,7 +52,8 @@ def test_judge_uses_best_of_several_others():
 def test_judge_skips_minutes_with_one_network_or_unmeasured():
     rows = [
         row("t1", "Ethernet", True, "50"),
-        row("t2", "Ethernet", True, "50"), row("t2", "Wi-Fi", False, "60", n="5"),
+        row("t2", "Ethernet", True, "50"),
+        row("t2", "Wi-Fi", False, "60", n="5"),
     ]
     assert path_check.judge(rows) == (0, 0, 1)
 
@@ -71,8 +82,10 @@ def test_read_rows_filters_by_day_and_name(tmp_path):
 
 def test_main_prints_measures(tmp_path, capsys):
     today = dt.date.today().isoformat()
-    write(tmp_path / f"pathswitch-{today}.csv",
-          [row("t1", "Ethernet", True, "50"), row("t1", "Wi-Fi", False, "60")])
+    write(
+        tmp_path / f"pathswitch-{today}.csv",
+        [row("t1", "Ethernet", True, "50"), row("t1", "Wi-Fi", False, "60")],
+    )
     assert path_check.main(["report", str(tmp_path)]) == 0
     out = capsys.readouterr().out.splitlines()
     assert out == ["game_minutes = 1", "worse_minutes_pct = 0.0", "networks_seen = 2"]
