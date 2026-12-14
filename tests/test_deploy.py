@@ -186,6 +186,14 @@ class FakeRun:
         return subprocess.CompletedProcess(argv, code, stdout="out", stderr="err")
 
 
+def test_register_creates_the_named_task_only(monkeypatch):
+    run = FakeRun()
+    monkeypatch.setattr(deploy, "_run", run)
+    deploy.register("pathswitch-tray", "<Task/>")
+    assert len(run.calls) == 1
+    assert run.calls[0][:4] == ["schtasks", "/Create", "/TN", "pathswitch-tray"]
+
+
 def test_register_task_creates_then_runs(monkeypatch, tmp_path):
     run = FakeRun()
     monkeypatch.setattr(deploy, "_run", run)

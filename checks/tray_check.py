@@ -35,8 +35,8 @@ def status_age(status: dict, now: dt.datetime) -> float:
 
 
 def command_lines() -> str:
-    r = subprocess.run(  # noqa: S603 - fixed argv
-        [
+    r = subprocess.run(
+        [  # noqa: S607 - Windows PowerShell is always on PATH; a fixed argv, no input
             "powershell",
             "-NoProfile",
             "-Command",
