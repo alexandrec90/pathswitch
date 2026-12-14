@@ -209,7 +209,13 @@ def test_route_commands_reject_bad_input():
 
 
 def test_wg_rebind_cmd_asks_for_a_fresh_random_port():
-    assert winnet.wg_rebind_cmd("wg", "pathswitch") == ["wg", "set", "pathswitch", "listen-port", "0"]
+    assert winnet.wg_rebind_cmd("wg", "pathswitch") == [
+        "wg",
+        "set",
+        "pathswitch",
+        "listen-port",
+        "0",
+    ]
 
 
 def test_wg_allowed_ips_cmd():
