@@ -1,3 +1,4 @@
+import dataclasses
 import threading
 import time
 
@@ -179,9 +180,10 @@ def test_tick_runs_each_job_only_when_due(w, monkeypatch):
     seen = []
     monkeypatch.setattr(w, "refresh_interfaces", lambda: seen.append("if"))
     monkeypatch.setattr(w, "check_game", lambda now: seen.append("game"))
+    monkeypatch.setattr(w, "rejoin_hotspot", lambda now: seen.append("hotspot"))
     due = watcher.Deadlines()
     w.tick(10.0, due)
-    assert seen == ["if", "game"]
+    assert seen == ["if", "hotspot", "game"]
     assert (due.interfaces, due.game) == (15.0, 11.0)
     seen.clear()
     w.tick(10.5, due)
@@ -533,3 +535,90 @@ def test_game_route_cmds_let_wireguard_in_first_and_out_last(w):
     assert on[1] == winnet.add_route_cmd("198.51.100.0/24", "pathswitch")
     assert off[0] == winnet.delete_route_cmd("198.51.100.0/24", "pathswitch")
     assert off[-1] == winnet.wg_allowed_ips_cmd(w.cfg.wg_exe, "pathswitch", "K=", ["10.66.0.0/24"])
+
+
+# ---- hotspot rejoining (pathswitch.hotspot) ----
+
+WLAN_IDLE = """
+    Name                   : Wi-Fi
+    State                  : disconnected
+"""
+WLAN_JOINED = """
+    Name                   : Wi-Fi
+    State                  : connected
+    SSID                   : My Phone
+"""
+NETWORKS_PHONE = """
+Interface name : Wi-Fi
+SSID 1 : My Phone
+SSID 2 : Neighbour
+"""
+
+
+@pytest.fixture
+def hw(w, monkeypatch):
+    """The watcher with a hotspot listed and netsh wlan answers it can change."""
+    w.cfg = dataclasses.replace(w.cfg, hotspots=("My Phone",))
+    w.rejoiner = watcher.hotspot.Rejoiner(w.cfg.hotspots)
+    w.wlan = {"interfaces": WLAN_IDLE, "networks": NETWORKS_PHONE}
+
+    def run(argv, change=True):
+        w.calls.append(argv)
+        if argv[:3] == ["netsh", "wlan", "show"]:
+            return w.wlan[argv[3]]
+        return ""
+
+    monkeypatch.setattr(w, "run", run)
+    return w
+
+
+def joins(w):
+    return [c for c in w.calls if c[:3] == ["netsh", "wlan", "connect"]]
+
+
+def test_rejoin_joins_the_hotspot_in_range_and_logs_it(hw):
+    hw.rejoin_hotspot(0.0)
+    assert joins(hw) == [watcher.hotspot.connect_cmd("Wi-Fi", "My Phone")]
+    assert "HOTSPOT: joining My Phone on Wi-Fi" in hw.log_path.read_text(encoding="utf-8")
+
+
+def test_rejoin_with_hotspot_off_does_nothing_and_logs_nothing(hw):
+    hw.wlan["networks"] = "Interface name : Wi-Fi\nSSID 1 : Neighbour\n"
+    for t in range(0, 600, 5):
+        hw.rejoin_hotspot(float(t))
+    assert joins(hw) == []
+    assert not hw.log_path.exists() or "HOTSPOT" not in hw.log_path.read_text(encoding="utf-8")
+
+
+def test_rejoin_skips_the_scan_while_wifi_is_on_a_network(hw):
+    hw.wlan["interfaces"] = WLAN_JOINED
+    hw.rejoin_hotspot(0.0)
+    assert [c[3] for c in hw.calls] == ["interfaces"]
+
+
+def test_rejoin_obeys_the_off_switch_and_the_budget(hw):
+    hw.guard.enabled = False
+    hw.rejoin_hotspot(0.0)
+    hw.guard.enabled = True
+    hw.guard.budget = "daily cap 500 MB reached"
+    hw.rejoin_hotspot(5.0)
+    assert joins(hw) == []
+    hw.guard.budget = None
+    hw.rejoin_hotspot(10.0)
+    assert len(joins(hw)) == 1
+
+
+def test_rejoin_without_hotspots_listed_runs_nothing(w):
+    w.rejoin_hotspot(0.0)
+    assert w.calls == []
+
+
+def test_rejoin_in_dry_run_only_logs_the_join(hw, monkeypatch):
+    real_run = watcher.Watcher.run.__get__(hw)
+    monkeypatch.setattr(
+        hw, "run", lambda argv, change=True: hw.wlan[argv[3]] if not change else real_run(argv)
+    )
+    hw.rejoin_hotspot(0.0)
+    assert "DRY netsh wlan connect name=My Phone interface=Wi-Fi" in hw.log_path.read_text(
+        encoding="utf-8"
+    )

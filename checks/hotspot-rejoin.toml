@@ -1,0 +1,34 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`):
+# written from the owner's request, run by a checker that never saw the fix, and measured
+# again on every health run once it passes.
+#
+# It looks at the PC's Wi-Fi as Windows reports it (`netsh wlan`): whether a hotspot the
+# owner listed in C:\ProgramData\pathswitch\config.json ("hotspots") is in range while the
+# Wi-Fi adapter sits idle, and reads the watcher's log for crashes.
+
+request = "Connection in D2R is horrendous. Hotspot is turned on. Is it not working? Can process handle this automatically? I do want that built but I also want to be able to turn off my phone hotspot without breaking system. I also travel with my phone so it wouldn't always be in range and I wouldn't leave hotspot on when I'm away."
+symptom = "The phone hotspot was on and in range, but the PC's Wi-Fi had stayed disconnected since ~02:00 (Windows does not rejoin Wi-Fi while Ethernet is up), so the watcher had only Ethernet, which lost 11-16% of packets, and the game had nowhere to fail over to (2026-12-14)."
+asked = "2026-12-14"
+on = "DESKTOP-ML5F3PJ"
+
+run = [
+  '"{python}" "{checkout}\checks\hotspot_check.py" report',
+]
+
+# Hotspots the owner listed for the watcher to rejoin: the feature is set up.
+[measure.hotspots_listed]
+min = 1
+
+# A listed hotspot in range while the Wi-Fi adapter sits disconnected, still so a minute
+# and a half after first seen (time for the watcher to join it). 0 or 1.
+[measure.stranded]
+max = 0
+
+# Watcher crashes in the last 7 days: turning the hotspot off or leaving its range must
+# not break anything.
+[measure.watcher_crashes]
+max = 0
+
+# The watcher answers (its status is fresh), so rejoining is live, not a one-off.
+[measure.status_age_s]
+max = 30

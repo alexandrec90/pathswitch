@@ -14,7 +14,9 @@ ranges ever enter the tunnel. ``backup_daily_mb`` and ``backup_monthly_mb`` cap 
 networks may carry (0 never uses a backup). ``ipv6_managed`` lists the adapters whose IPv6
 is kept off unless their network needs it (default ["Wi-Fi"]; [] leaves IPv6 alone).
 ``launch`` is "auto" (default: a game goes direct when the main network has been steady)
-or "relay" (always through the relay).
+or "relay" (always through the relay). ``hotspots`` lists saved Wi-Fi profiles (the phone
+hotspot) that idle Wi-Fi rejoins whenever one is in range (pathswitch/hotspot.py; default
+[]: none).
 Stdlib only (see pathquality.py).
 """
 
@@ -52,6 +54,8 @@ class Config:
     # How a game session starts (pathswitch/launchmode.py): "auto" goes direct when the
     # main network has been steady, "relay" always routes through the relay.
     launch: str = "auto"
+    # Saved Wi-Fi profiles an idle Wi-Fi adapter rejoins when in range (pathswitch/hotspot.py).
+    hotspots: tuple[str, ...] = ()
 
     @property
     def caps(self) -> Caps:
@@ -113,15 +117,17 @@ def parse_config(data: object) -> Config:
         value = kwargs.get(key, getattr(Config, key))
         if not isinstance(value, int) or isinstance(value, bool) or value < 0:
             raise ValueError(f"{key} must be a whole number of MB, 0 or more: {value!r}")
-    kwargs["ipv6_managed"] = _parse_managed(kwargs.get("ipv6_managed", list(Config.ipv6_managed)))
+    managed = kwargs.get("ipv6_managed", list(Config.ipv6_managed))
+    kwargs["ipv6_managed"] = _parse_names("ipv6_managed", "adapter", managed)
+    kwargs["hotspots"] = _parse_names("hotspots", "Wi-Fi profile", kwargs.get("hotspots", []))
     kwargs["launch"] = _parse_launch(kwargs.get("launch", Config.launch))
     return Config(**kwargs)
 
 
-def _parse_managed(managed: object) -> tuple[str, ...]:
-    if not isinstance(managed, list) or not all(isinstance(a, str) and a for a in managed):
-        raise ValueError(f"ipv6_managed must be a list of adapter names: {managed!r}")
-    return tuple(managed)
+def _parse_names(key: str, what: str, names: object) -> tuple[str, ...]:
+    if not isinstance(names, list) or not all(isinstance(a, str) and a for a in names):
+        raise ValueError(f"{key} must be a list of {what} names: {names!r}")
+    return tuple(names)
 
 
 def _parse_launch(launch: object) -> str:
