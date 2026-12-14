@@ -313,7 +313,9 @@ SUBS = (
 
 def test_guard_counts_backup_bytes_and_trips_the_cap(tmp_path):
     lines = []
-    guard = watcher.Guard(watcher.usage.Caps(1024 * 1024, 10 * 1024 * 1024), lines.append, dry=False)
+    guard = watcher.Guard(
+        watcher.usage.Caps(1024 * 1024, 10 * 1024 * 1024), lines.append, dry=False
+    )
     guard.usage_path = tmp_path / "usage.json"
     guard.ledger = watcher.usage.Ledger()
     guard.budget = None

@@ -127,8 +127,9 @@ def load_ledger(path: Path) -> usage.Ledger:
         return usage.Ledger()
 
 
-def append_stats(path: Path, stats: dict[str, PathStats], active: str | None,
-                 primary: str | None) -> None:
+def append_stats(
+    path: Path, stats: dict[str, PathStats], active: str | None, primary: str | None
+) -> None:
     """One CSV row per network for the minute: what each measured, which carried the game."""
     new = not path.exists()
     stamp = now_iso()
@@ -137,8 +138,18 @@ def append_stats(path: Path, stats: dict[str, PathStats], active: str | None,
         if new:
             w.writerow(["time", "path", "active", "primary", "n", "loss", "p50", "p90"])
         for name, s in stats.items():
-            w.writerow([stamp, name, int(name == active), int(name == primary), s.samples,
-                        f"{s.loss:.3f}", s.p50 or "", s.p90 or ""])
+            w.writerow(
+                [
+                    stamp,
+                    name,
+                    int(name == active),
+                    int(name == primary),
+                    s.samples,
+                    f"{s.loss:.3f}",
+                    s.p50 or "",
+                    s.p90 or "",
+                ]
+            )
 
 
 class Guard:
