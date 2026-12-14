@@ -231,6 +231,17 @@ def test_tunnel_silence_right_after_a_switch_is_not_blamed_on_new_path():
     )
 
 
+def test_tunnel_silence_of_a_few_seconds_at_game_start_is_not_blocked():
+    # Regression, 2026-12-13: four seconds after a game started, a tunnel reply ~5 s
+    # old (the idle check's) was read as a blocked tunnel and the game left Ethernet.
+    sel = Selector(P, since=0.0)
+    assert (
+        run(sel, 0, 6, {"Ethernet": live(50), "Wi-Fi": live(90)}, "Ethernet",
+            tunnel_silent=lambda t: 5.0 + t)
+        is None
+    )
+
+
 def test_tunnel_blocked_with_nowhere_to_go_stays():
     sel = Selector(P, since=-100)
     assert run(sel, 0, 10, {"Hotel": live(50)}, "Hotel", tunnel_silent=10.0) is None

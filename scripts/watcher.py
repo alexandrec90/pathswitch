@@ -45,6 +45,7 @@ PROBE_TIMEOUT_MS = 1000
 TUNNEL_IDLE_INTERVAL_S = 5.0
 TUNNEL_FRESH_S = 12.0  # the tunnel counts as working at game start if it answered this recently
 NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW
+WAKE_S = 0.05  # how often a prober re-reads its interval
 
 
 class Prober:
@@ -72,14 +73,29 @@ class Prober:
 
     def _loop(self) -> None:
         pinger = self.make_pinger()
+        last: float | None = None
         while not self.stop.is_set():
-            start = time.monotonic()
-            step = self.interval()
-            if step:
+            now = time.monotonic()
+            if probe_due(now, last, self.interval()):
+                last = now
                 rtt = pinger.ping(self.src, self.dst, PROBE_TIMEOUT_MS)
                 with self.lock:
                     self.window.add(time.monotonic(), None if rtt is None else float(rtt))
-            self.stop.wait(max(0.05, (step or 1.0) - (time.monotonic() - start)))
+            self.stop.wait(WAKE_S)
+
+
+def probe_due(now: float, last: float | None, interval: float) -> bool:
+    """Whether a prober should send now. ``interval`` 0 means paused.
+
+    The prober re-reads its interval every WAKE_S rather than sleeping a whole interval,
+    so a change takes effect at once: at a game's start the tunnel check goes from every
+    5 s to every 0.5 s, and a thread still asleep in its 5 s wait left the tunnel's last
+    reply ~5 s old, which the selector read as a blocked tunnel and moved the game to the
+    hotspot four seconds into the session (2026-12-13).
+    """
+    if not interval:
+        return False
+    return last is None or now - last >= interval - WAKE_S / 2
 
 
 class Watcher:

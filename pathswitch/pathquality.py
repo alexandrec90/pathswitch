@@ -17,7 +17,9 @@ Rules, in order of precedence:
 
 1. Tunnel blocked: the active path answers pings but the tunnel has been silent for
    ``tunnel_dead_s`` (a network that drops WireGuard's UDP, as some hotels do). Move to
-   another live path and keep off this one for ``ban_s``.
+   another live path and keep off this one for ``ban_s``. A blocking network blocks for
+   good, so this rule can wait out a glitch; a network that actually drops is the
+   outage rule's, two seconds.
 2. Outage: the active path has had no reply for ``outage_s``. Move at once, to the
    primary when it is alive, else to the best live path.
 3. Return: on a backup, go back to the primary once it is within ``return_margin_ms``
@@ -47,7 +49,7 @@ class Policy:
     return_margin_ms: float = 15.0
     return_hold_s: float = 60.0
     min_dwell_s: float = 120.0
-    tunnel_dead_s: float = 4.0
+    tunnel_dead_s: float = 8.0
     ban_s: float = 300.0
 
 
