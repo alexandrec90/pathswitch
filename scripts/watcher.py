@@ -179,7 +179,9 @@ class Guard:
 
     def account(self, subinterfaces: str, backups: set[str]) -> None:
         """Count what the backup networks carried since the last reading (usage.py), from
-        ``netsh interface ipv4 show subinterfaces``."""
+        the IPv4 and IPv6 ``netsh interface ... show subinterfaces`` tables together:
+        whatever crosses a backup counts, IPv6 included, though pathswitch routes only
+        IPv4, because Windows may send IPv6 over it on its own (2026-12-13)."""
         totals = usage.parse_subinterfaces(subinterfaces)
         self.ledger = usage.update(
             self.ledger, dt.date.today().isoformat(), totals, backups, self.caps
@@ -300,7 +302,8 @@ class Watcher:
                     lambda n=name: self._path_interval(n),
                 )
         self.guard.account(
-            self.run(["netsh", "interface", "ipv4", "show", "subinterfaces"], change=False),
+            self.run(["netsh", "interface", "ipv4", "show", "subinterfaces"], change=False)
+            + self.run(["netsh", "interface", "ipv6", "show", "subinterfaces"], change=False),
             {p.name for p in paths[1:]},
         )
 

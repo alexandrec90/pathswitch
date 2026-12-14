@@ -1,9 +1,11 @@
 """Data budget for backup networks: count every byte they carry, stop using them at a cap.
 
-A backup network (any but the primary, typically a phone hotspot) carries only the game's
-tunnel and its probes. Its adapter's byte counters are read every few seconds
-(``netsh interface ipv4 show subinterfaces``) and every byte counts, whatever sent it, so
-a bug that leaks other traffic onto the hotspot is counted too. At the daily or monthly
+A backup network (any but the primary, typically a phone hotspot) should carry only the
+game's tunnel and its probes. Its adapter's byte counters are read every few seconds
+(``netsh interface ipv4|ipv6 show subinterfaces``, both: each counts only its own
+protocol) and every byte counts, whatever sent it. That catches traffic pathswitch never
+sent: on 2026-12-13 Windows routed all IPv6 over the hotspot, whose IPv6 route won on
+metric, and ~500 MB crossed it while the IPv4-only count showed 1 MB. At the daily or monthly
 cap the watcher stops probing backups and keeps the game on the primary; anything that
 still crosses a backup after that is recorded as ``over_cap_bytes``, which the acceptance
 check holds near zero. Stdlib only.
@@ -18,12 +20,15 @@ MB = 1024 * 1024
 
 
 def parse_subinterfaces(text: str) -> dict[str, int]:
-    """{adapter: bytes in + bytes out} from ``netsh interface ipv4 show subinterfaces``."""
+    """{adapter: bytes in + bytes out} from ``netsh interface ipv4 show subinterfaces``
+    followed by ``netsh interface ipv6 show subinterfaces``: an adapter's rows in both
+    tables are added, since each table counts only its own protocol's bytes."""
     out: dict[str, int] = {}
     for line in text.splitlines():
         m = re.match(r"\s*\d+\s+\d+\s+(\d+)\s+(\d+)\s+(.+?)\s*$", line)
         if m:
-            out[m.group(3)] = int(m.group(1)) + int(m.group(2))
+            name = m.group(3)
+            out[name] = out.get(name, 0) + int(m.group(1)) + int(m.group(2))
     return out
 
 
