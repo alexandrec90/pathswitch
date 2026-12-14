@@ -230,6 +230,22 @@ def test_notices_on_moves_caps_problems_and_primary_change():
     assert traystate.notices(None, ok) == []
 
 
+def test_view_says_how_the_game_travels():
+    direct = traystate.view(status(session="direct"), True, NOW)
+    assert "game direct" in direct.tip
+    assert direct.session == "direct"
+    wary = traystate.view(status(game=True, active="Ethernet", wary=True), True, NOW)
+    assert "quick to switch" in wary.tip
+    assert "game protected;" in traystate.view(status(game=True, active="Ethernet"), True, NOW).tip
+
+
+def test_notices_a_direct_start_once():
+    idle = traystate.view(status(), True, NOW)
+    direct = traystate.view(status(session="direct"), True, NOW)
+    assert titles(idle, direct) == ["Game started direct"]
+    assert titles(direct, direct) == []
+
+
 def test_toggle_label():
     assert "OFF" in traystate.toggle_label(True)
     assert "ON" in traystate.toggle_label(False)

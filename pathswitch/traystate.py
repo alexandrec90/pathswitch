@@ -22,6 +22,7 @@ class View:
     tip: str
     active: str | None = None
     primary: str | None = None
+    session: str | None = None  # "direct" or "relay" while a game runs
 
 
 def _age(status: dict, now: dt.datetime) -> float:
@@ -48,8 +49,19 @@ def view(status: dict | None, switch_on: bool, now: dt.datetime) -> View:
         )
     if status.get("game") and active and active != primary:
         return View(BACKUP, f"pathswitch: game on {active} (backup); {today}", active, primary)
-    game = "game protected" if status.get("game") else "no game running"
-    return View(OK, f"pathswitch on: {primary or 'no network'}, {game}; {today}", active, primary)
+    tip = f"pathswitch on: {primary or 'no network'}, {_game_text(status)}; {today}"
+    return View(OK, tip, active, primary, status.get("session"))
+
+
+def _game_text(status: dict) -> str:
+    """How the running game travels (pathswitch.launchmode decides at its start)."""
+    if status.get("session") == "direct":
+        return "game direct (fastest; main network steady)"
+    if not status.get("game"):
+        return "no game running"
+    if status.get("wary"):
+        return "game protected, quick to switch (main network spiky)"
+    return "game protected"
 
 
 def notices(before: View | None, after: View) -> list[tuple[str, str]]:
@@ -66,6 +78,7 @@ def notices(before: View | None, after: View) -> list[tuple[str, str]]:
         )
     elif before.kind == BACKUP and after.kind == OK:
         out.append((f"Game back on {after.primary}", "Backup network no longer in use."))
+    out += _session_notices(before, after)
     if after.kind == LIMIT and before.kind != LIMIT:
         out.append(("Backup data cap reached", after.tip.removeprefix("pathswitch: ")))
     if after.kind == PROBLEM and before.kind != PROBLEM:
@@ -89,6 +102,18 @@ def notices(before: View | None, after: View) -> list[tuple[str, str]]:
             )
         )
     return out
+
+
+def _session_notices(before: View, after: View) -> list[tuple[str, str]]:
+    """A game started direct: fastest, but unprotected, so the owner is told."""
+    if after.session != "direct" or before.session == "direct":
+        return []
+    return [
+        (
+            "Game started direct",
+            f"{after.primary} has been steady for 30 min: fastest route, no failover this session.",
+        )
+    ]
 
 
 def toggle_label(switch_on: bool) -> str:

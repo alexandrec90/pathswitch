@@ -80,6 +80,8 @@ def test_parse_config_defaults_and_games():
     assert cfg.tunnel == "pathswitch"
     assert cfg.game_images == ("Game.exe", "Other.exe")
     assert cfg.game_prefixes == ("198.51.100.0/24", "203.0.113.0/24")
+    assert cfg.launch == "auto"
+    assert parse_config({**GOOD, "launch": "relay"}).launch == "relay"
 
 
 @pytest.mark.parametrize(
@@ -95,6 +97,7 @@ def test_parse_config_defaults_and_games():
         ({**GOOD, "games": {"Game.exe": []}}, "non-empty list"),
         ({**GOOD, "games": {"Game.exe": ["2001:db8::/32"]}}, "IPv4"),
         ({**GOOD, "tunnel_ip": "10.67.0.2"}, "outside"),
+        ({**GOOD, "launch": "direct"}, "launch must be one of"),
     ],
 )
 def test_parse_config_rejects(data, msg):

@@ -1,0 +1,28 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`):
+# written from the owner's request, run by a checker that never saw the fix, and measured
+# again on every health run once it passes.
+#
+# It reads the watcher's log (C:\ProgramData\netlog\pathswitch.log): each game launch is
+# logged with the path chosen for the session (direct or through the relay) and the main
+# network's last half hour as the watcher measured it.
+
+request = "Could switch not be automatic? That's the whole purpose of the exercise: automatically switch me to whatever is fastest. (Chosen: auto mode, direct when the main network has been steady, through the relay when it has been shaky.) Connection is really bad right now, any way to improve? (Chosen: switch faster on a night when the main network keeps spiking.)"
+symptom = "Every routed session paid the relay's ~20 ms (55 ms to the game server instead of 31-36 ms direct) even when Rogers was steady, and felt as input delay between teleports; on 2026-12-14 Rogers spiked to 130-220 ms every 10-15 minutes and the game waited 20 s of each spike before leaving it."
+asked = "2026-12-14"
+on = "DESKTOP-ML5F3PJ"
+
+run = [
+  '"{python}" "{checkout}\checks\launch_check.py" report C:\ProgramData\netlog --days 7',
+]
+
+# Launches decided by auto mode in the last week: the feature is in use.
+[measure.launches]
+min = 1
+
+# Launches sent direct although the main network had a bad spell in the half hour
+# before: a direct session has no failover, so this must never happen.
+[measure.direct_when_unsteady]
+max = 0
+
+# Quick switching on a spiky night is measured by checks/best-path.toml's
+# worse_minutes_pct (6.3% over the week before this change, against a 5% maximum).

@@ -28,6 +28,13 @@ Rules, in order of precedence:
 4. Quality: another path is clearly better, on both an absolute margin and a ratio,
    continuously for ``switch_hold_s``, and the current path has been held at least
    ``min_dwell_s``. A few milliseconds never moves the game.
+
+*Wary* (``Selector.wary``, set by the watcher from pathswitch.launchmode): the primary
+has had bad spells in the last half hour. Rule 4 then waits ``wary_hold_s`` instead of
+``switch_hold_s`` and ``wary_dwell_s`` instead of ``min_dwell_s``, and rule 3 waits
+``wary_return_hold_s``: on a night when Rogers spiked to 130-220 ms every 10-15 minutes
+(2026-12-14) the game sat out 20 s of every spike, and leaving fast is only safe if
+coming back is slow.
 """
 
 from __future__ import annotations
@@ -51,6 +58,9 @@ class Policy:
     min_dwell_s: float = 120.0
     tunnel_dead_s: float = 8.0
     ban_s: float = 300.0
+    wary_hold_s: float = 3.0
+    wary_dwell_s: float = 10.0
+    wary_return_hold_s: float = 300.0
 
 
 @dataclass(frozen=True)
@@ -147,12 +157,20 @@ class Selector:
     policy: Policy = field(default_factory=Policy)
     current: str | None = None
     since: float = 0.0
+    wary: bool = False
     _better_since: float | None = None
     _ok_since: float | None = None
     _banned: dict[str, float] = field(default_factory=dict)
 
     def active(self, primary: str | None) -> str | None:
         return self.current if self.current is not None else primary
+
+    def timing(self) -> tuple[float, float, float]:
+        """(switch hold, dwell, return hold) in seconds: quicker to leave when wary."""
+        p = self.policy
+        if self.wary:
+            return p.wary_hold_s, p.wary_dwell_s, p.wary_return_hold_s
+        return p.switch_hold_s, p.min_dwell_s, p.return_hold_s
 
     def banned(self, now: float) -> set[str]:
         self._banned = {k: until for k, until in self._banned.items() if until > now}
@@ -242,7 +260,7 @@ class Selector:
         self._better_since = None
         if self._ok_since is None:
             self._ok_since = v.now
-        if v.now - self._ok_since >= p.return_hold_s:
+        if v.now - self._ok_since >= self.timing()[2]:
             return self._set(None, v.now, f"{v.primary} good again: {ps:.0f} vs {cs}")
         return self.current, None
 
@@ -260,7 +278,8 @@ class Selector:
             return self.current, None
         if self._better_since is None:
             self._better_since = v.now
-        if v.now - self._better_since >= p.switch_hold_s and v.on_path_s >= p.min_dwell_s:
+        hold, dwell, _ = self.timing()
+        if v.now - self._better_since >= hold and v.on_path_s >= dwell:
             return self._switch(
                 best, v.primary, v.now, f"{best} better: {v.act} {cs:.0f} vs {best_score:.0f}"
             )
