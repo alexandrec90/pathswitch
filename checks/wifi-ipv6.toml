@@ -1,0 +1,25 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`):
+# written from the owner's request, run by a checker that never saw the fix, and measured
+# again on every health run once it passes.
+
+request = "Turn IPv6 off on the Wi-Fi adapter (Battle.net login timed out because Windows sent IPv6 over the phone hotspot), but is there something that could automatically detect if it is needed and switch it back on, then off again when unneeded?"
+symptom = "Battle.net login failed with ERROR_TIMED_OUT: Windows routed IPv6 over the hotspot, where eu.actual.battle.net:1119 does not answer, and IPv6 over the hotspot also spent ~490 MB of mobile data in two hours."
+asked = "2026-12-13"
+on = "DESKTOP-ML5F3PJ"
+
+run = [
+  '"{python}" "{checkout}\checks\ipv6_check.py" report',
+]
+
+# Battle.net's login server, reached by name the way the launcher does, answers within
+# 3 s (it took 21 s and failed while IPv6 went over the hotspot).
+[measure.bnet_login_ms]
+max = 3000
+
+# Wi-Fi has IPv6 bound while its network also gives it IPv4: the unneeded case. 0 or 1.
+[measure.wifi_ipv6_unneeded]
+max = 0
+
+# The watcher answers (its status is fresh), so the switching is live, not a one-off.
+[measure.status_age_s]
+max = 30

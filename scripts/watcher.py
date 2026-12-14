@@ -46,6 +46,7 @@ from pathswitch.config import DEFAULT_PATH, STATE_DIR, Config, load_config
 from pathswitch.control import CONTROL_PATH, read_enabled
 from pathswitch.gamewatch import GameTracker
 from pathswitch.icmp import Pinger
+from pathswitch.ipv6switch import Ipv6Switch, binding_cmd, parse_bound
 from pathswitch.pathquality import PathStats, PathWindow, Policy, Selector
 from pathswitch.udpprobe import UdpPinger
 
@@ -107,6 +108,11 @@ def probe_due(now: float, last: float | None, interval: float) -> bool:
     return last is None or now - last >= interval - WAKE_S / 2
 
 
+def describe(paths: list[winnet.NetPath]) -> str:
+    """The networks as the log names them: what changed is worth a line."""
+    return ", ".join(f"{p.name} {p.ip} via {p.gateway} (metric {p.metric})" for p in paths) or "none"
+
+
 def now_iso() -> str:
     return dt.datetime.now().isoformat(timespec="seconds")
 
@@ -155,8 +161,12 @@ def append_stats(
 class Guard:
     """The owner's two safeguards: the off switch and the backup data budget."""
 
-    def __init__(self, caps: usage.Caps, log: Callable[[str], None], dry: bool) -> None:
+    def __init__(
+        self, caps: usage.Caps, log: Callable[[str], None], dry: bool,
+        ipv6_managed: tuple[str, ...] = (),
+    ) -> None:
         self.caps = caps
+        self.v6 = Ipv6Switch(ipv6_managed)
         self.log = log
         self.dry = dry
         self.control_path = CONTROL_PATH
@@ -192,6 +202,24 @@ class Guard:
             self.budget = budget
         if not self.dry:
             save_json(self.usage_path, {"updated": now_iso(), **self.ledger.to_json()})
+
+    def ipv6(
+        self, now: float, ipv6_interfaces: str, ifaces: dict[str, tuple[int, bool]],
+        configs: dict[str, winnet.IfaceConfig],
+    ) -> list[list[str]]:
+        """Commands binding or unbinding IPv6 on managed adapters (ipv6switch.py), logged."""
+        changes = self.v6.changes(
+            now,
+            parse_bound(ipv6_interfaces),
+            {name: up for name, (_, up) in ifaces.items()},
+            {name for name, c in configs.items() if c.ip and c.gateway},
+            self.enabled,
+        )
+        for adapter, on in changes:
+            why = "pathswitch off" if not self.enabled else (
+                "no IPv4 on this network" if on else "network has IPv4")
+            self.log(f"IPV6 {'on' if on else 'off'} for {adapter} ({why})")
+        return [binding_cmd(adapter, on) for adapter, on in changes]
 
     def summary(self) -> dict:
         """The safeguards' part of status.json."""
@@ -234,7 +262,7 @@ class Watcher:
         self.log_path = log_dir / "pathswitch.log"
         self.status_path = STATE_DIR / "status.json"
         self.last_stats: dict[str, PathStats] = {}
-        self.guard = Guard(cfg.caps, self.log, dry_run)
+        self.guard = Guard(cfg.caps, self.log, dry_run, cfg.ipv6_managed)
 
     # ---- plumbing ----
     def log(self, msg: str) -> None:
@@ -276,16 +304,8 @@ class Watcher:
             self.run(["netsh", "interface", "ipv4", "show", "config"], change=False)
         )
         paths = winnet.usable_paths(configs, self.ifaces, exclude={self.cfg.tunnel})
-        if [(p.name, p.ip, p.gateway) for p in paths] != [
-            (p.name, p.ip, p.gateway) for p in self.paths
-        ]:
-            self.log(
-                "networks: "
-                + (
-                    ", ".join(f"{p.name} {p.ip} via {p.gateway} (metric {p.metric})" for p in paths)
-                    or "none"
-                )
-            )
+        if describe(paths) != describe(self.paths):
+            self.log("networks: " + describe(paths))
         self.paths = paths
         wanted = {p.name: p.ip for p in paths}
         for name, prober in list(self.probers.items()):
@@ -306,6 +326,9 @@ class Watcher:
             + self.run(["netsh", "interface", "ipv6", "show", "subinterfaces"], change=False),
             {p.name for p in paths[1:]},
         )
+        v6 = self.run(["netsh", "interface", "ipv6", "show", "interfaces"], change=False)
+        for argv in self.guard.ipv6(time.monotonic(), v6, self.ifaces, configs):
+            self.run(argv)
 
     def game_pids(self) -> set[int]:
         out = self.run(["tasklist", "/FO", "CSV", "/NH"], change=False)

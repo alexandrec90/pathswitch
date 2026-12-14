@@ -395,6 +395,36 @@ def test_save_json_replaces_atomically(tmp_path):
     assert not (tmp_path / "sub" / "x.json.tmp").exists()
 
 
+def test_describe_names_each_network():
+    paths = [winnet.NetPath("Hotel", 7, "10.20.0.5", "10.20.0.1", 25)]
+    assert watcher.describe(paths) == "Hotel 10.20.0.5 via 10.20.0.1 (metric 25)"
+    assert watcher.describe([]) == "none"
+
+
+def test_guard_ipv6_unbinds_wifi_on_an_ipv4_network_and_logs():
+    lines = []
+    guard = watcher.Guard(watcher.usage.Caps(1, 1), lines.append, dry=True, ipv6_managed=("Wi-Fi",))
+    v6 = "  14          55        1500  connected     Wi-Fi\n"
+    ifaces = {"Wi-Fi": (14, True), "Ethernet": (6, True)}
+    configs = {
+        "Wi-Fi": winnet.IfaceConfig("10.97.41.172", "10.97.41.0/24", "10.97.41.207", 55),
+        "Ethernet": winnet.IfaceConfig("192.168.0.246", "192.168.0.0/24", "192.168.0.1", 25),
+    }
+    cmds = guard.ipv6(0.0, v6, ifaces, configs)
+    assert cmds == [watcher.binding_cmd("Wi-Fi", False)]
+    assert lines == ["IPV6 off for Wi-Fi (network has IPv4)"]
+    guard.enabled = False
+    assert guard.ipv6(1.0, "", ifaces, configs) == [watcher.binding_cmd("Wi-Fi", True)]
+    assert lines[-1] == "IPV6 on for Wi-Fi (pathswitch off)"
+
+
+def test_guard_ipv6_treats_a_stale_gateway_without_an_ip_as_no_ipv4():
+    guard = watcher.Guard(watcher.usage.Caps(1, 1), lambda m: None, dry=True, ipv6_managed=("Wi-Fi",))
+    stale = {"Wi-Fi": winnet.IfaceConfig(None, None, "10.97.41.207", 55)}
+    assert guard.ipv6(0.0, "", {"Wi-Fi": (14, True)}, stale) == []
+    assert guard.ipv6(30.0, "", {"Wi-Fi": (14, True)}, stale) == [watcher.binding_cmd("Wi-Fi", True)]
+
+
 def test_load_ledger_tolerates_missing_and_garbled(tmp_path):
     assert watcher.load_ledger(tmp_path / "none.json") == watcher.usage.Ledger()
     bad = tmp_path / "u.json"

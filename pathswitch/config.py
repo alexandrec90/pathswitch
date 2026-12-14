@@ -11,7 +11,9 @@ machine, not to the code, so they live in C:\\ProgramData\\pathswitch\\config.js
 
 ``games`` maps each game's process image to the IPv4 ranges of its servers. Only those
 ranges ever enter the tunnel. ``backup_daily_mb`` and ``backup_monthly_mb`` cap what backup
-networks may carry (0 never uses a backup). Stdlib only (see pathquality.py).
+networks may carry (0 never uses a backup). ``ipv6_managed`` lists the adapters whose IPv6
+is kept off unless their network needs it (default ["Wi-Fi"]; [] leaves IPv6 alone).
+Stdlib only (see pathquality.py).
 """
 
 from __future__ import annotations
@@ -42,6 +44,8 @@ class Config:
     # hour, so a day's cap is a few hours on the hotspot.
     backup_daily_mb: int = 500
     backup_monthly_mb: int = 3000
+    # Adapters whose IPv6 is unbound unless their network needs it (pathswitch/ipv6switch.py).
+    ipv6_managed: tuple[str, ...] = ("Wi-Fi",)
 
     @property
     def caps(self) -> Caps:
@@ -103,7 +107,14 @@ def parse_config(data: object) -> Config:
         value = kwargs.get(key, getattr(Config, key))
         if not isinstance(value, int) or isinstance(value, bool) or value < 0:
             raise ValueError(f"{key} must be a whole number of MB, 0 or more: {value!r}")
+    kwargs["ipv6_managed"] = _parse_managed(kwargs.get("ipv6_managed", list(Config.ipv6_managed)))
     return Config(**kwargs)
+
+
+def _parse_managed(managed: object) -> tuple[str, ...]:
+    if not isinstance(managed, list) or not all(isinstance(a, str) and a for a in managed):
+        raise ValueError(f"ipv6_managed must be a list of adapter names: {managed!r}")
+    return tuple(managed)
 
 
 def load_config(path: Path = DEFAULT_PATH) -> Config:
