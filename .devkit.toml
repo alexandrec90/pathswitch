@@ -123,6 +123,14 @@ enabled = false
 [desktop]
 enabled = false
 
+# The Windows scheduled tasks this project owns, by their scheduler names. Devkit's fix
+# pass judges them beside its own jobs and files a failure here. Both are registered by
+# `scripts/deploy.py`: `pathswitch` (its `TASK_NAME`, the watcher) and `pathswitch-tray`
+# (its `TRAY_TASK`, the tray icon). Rename one, rename both: `tests/test_deploy.py`
+# fails a task deploy registers that this list does not claim.
+[schedule]
+tasks = ["pathswitch", "pathswitch-tray"]
+
 # A dashboard, once this project serves one (devkit's `projects.toml` declares it under
 # `devkit.dashboards`). On, the vendored `test_dashboard_tests.py` holds the suite to at
 # least one `dashboard_e2e` and one `dashboard_perf` test, and `budget_ms` is the most one

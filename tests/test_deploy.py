@@ -1,6 +1,7 @@
 import argparse
 import json
 import subprocess
+import tomllib
 import types
 import xml.dom.minidom
 
@@ -10,6 +11,15 @@ from scriptload import ROOT, load_script
 deploy = load_script("deploy", "scripts/deploy.py")
 
 BASE = {"relay": "1.2.3.4", "peer_public_key": "OLD", "games": {"Game.exe": ["198.51.100.0/24"]}}
+
+
+def test_every_task_deploy_registers_is_claimed_in_the_manifest():
+    # devkit's fix pass files a root-folder task no project claims as unowned
+    # (scheduled-job-unowned, e3cfbcfc), and judges a claimed one as this project's.
+    manifest = tomllib.loads((ROOT / ".devkit.toml").read_text(encoding="utf-8"))
+    claimed = manifest["schedule"]["tasks"]
+    assert deploy.TASK_NAME in claimed
+    assert deploy.TRAY_TASK in claimed
 
 
 def test_task_xml_is_well_formed_and_hidden_system():
