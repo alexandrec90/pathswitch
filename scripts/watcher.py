@@ -110,7 +110,9 @@ def probe_due(now: float, last: float | None, interval: float) -> bool:
 
 def describe(paths: list[winnet.NetPath]) -> str:
     """The networks as the log names them: what changed is worth a line."""
-    return ", ".join(f"{p.name} {p.ip} via {p.gateway} (metric {p.metric})" for p in paths) or "none"
+    return (
+        ", ".join(f"{p.name} {p.ip} via {p.gateway} (metric {p.metric})" for p in paths) or "none"
+    )
 
 
 def now_iso() -> str:
@@ -162,7 +164,10 @@ class Guard:
     """The owner's two safeguards: the off switch and the backup data budget."""
 
     def __init__(
-        self, caps: usage.Caps, log: Callable[[str], None], dry: bool,
+        self,
+        caps: usage.Caps,
+        log: Callable[[str], None],
+        dry: bool,
         ipv6_managed: tuple[str, ...] = (),
     ) -> None:
         self.caps = caps
@@ -204,7 +209,10 @@ class Guard:
             save_json(self.usage_path, {"updated": now_iso(), **self.ledger.to_json()})
 
     def ipv6(
-        self, now: float, ipv6_interfaces: str, ifaces: dict[str, tuple[int, bool]],
+        self,
+        now: float,
+        ipv6_interfaces: str,
+        ifaces: dict[str, tuple[int, bool]],
         configs: dict[str, winnet.IfaceConfig],
     ) -> list[list[str]]:
         """Commands binding or unbinding IPv6 on managed adapters (ipv6switch.py), logged."""
@@ -216,8 +224,11 @@ class Guard:
             self.enabled,
         )
         for adapter, on in changes:
-            why = "pathswitch off" if not self.enabled else (
-                "no IPv4 on this network" if on else "network has IPv4")
+            why = (
+                "pathswitch off"
+                if not self.enabled
+                else ("no IPv4 on this network" if on else "network has IPv4")
+            )
             self.log(f"IPV6 {'on' if on else 'off'} for {adapter} ({why})")
         return [binding_cmd(adapter, on) for adapter, on in changes]
 

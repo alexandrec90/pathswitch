@@ -419,10 +419,14 @@ def test_guard_ipv6_unbinds_wifi_on_an_ipv4_network_and_logs():
 
 
 def test_guard_ipv6_treats_a_stale_gateway_without_an_ip_as_no_ipv4():
-    guard = watcher.Guard(watcher.usage.Caps(1, 1), lambda m: None, dry=True, ipv6_managed=("Wi-Fi",))
+    guard = watcher.Guard(
+        watcher.usage.Caps(1, 1), lambda m: None, dry=True, ipv6_managed=("Wi-Fi",)
+    )
     stale = {"Wi-Fi": winnet.IfaceConfig(None, None, "10.97.41.207", 55)}
     assert guard.ipv6(0.0, "", {"Wi-Fi": (14, True)}, stale) == []
-    assert guard.ipv6(30.0, "", {"Wi-Fi": (14, True)}, stale) == [watcher.binding_cmd("Wi-Fi", True)]
+    assert guard.ipv6(30.0, "", {"Wi-Fi": (14, True)}, stale) == [
+        watcher.binding_cmd("Wi-Fi", True)
+    ]
 
 
 def test_load_ledger_tolerates_missing_and_garbled(tmp_path):
