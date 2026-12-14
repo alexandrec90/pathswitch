@@ -16,7 +16,9 @@ steady for half an hour, and through the relay otherwise. While a routed session
   * a backup network is a /32 route for the relay through that adapter's gateway.
     WireGuard roams, so the game's connection inside the tunnel survives the switch;
   * after bad spells on the main network the selector is *wary*: quick to leave it.
-When the game exits, every route added is removed. --dry-run logs decisions and changes
+When the game exits, every route added is removed. Idle Wi-Fi rejoins the owner's phone
+hotspot whenever it is in range (pathswitch.hotspot), since Windows will not while
+Ethernet is up. --dry-run logs decisions and changes
 nothing. The owner's safeguards (off switch, backup data budget) are pathswitch.guard's,
 shown in the tray (scripts/tray.py); status.json is rewritten every five seconds.
 """
@@ -37,7 +39,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from pathswitch import launchmode, winnet
+from pathswitch import hotspot, launchmode, winnet
 from pathswitch.config import DEFAULT_PATH, STATE_DIR, Config, load_config
 from pathswitch.gamewatch import GameTracker
 from pathswitch.guard import Guard, now_iso, save_json
@@ -182,6 +184,7 @@ class Watcher:
         self.guard = Guard(cfg.caps, self.log, dry_run, cfg.ipv6_managed)
         self.health = launchmode.Health()
         self.session: str | None = None  # launchmode.DIRECT or RELAY while a game runs
+        self.rejoiner = hotspot.Rejoiner(cfg.hotspots)
 
     # ---- plumbing ----
     def log(self, msg: str) -> None:
@@ -247,6 +250,27 @@ class Watcher:
         v6 = self.run(["netsh", "interface", "ipv6", "show", "interfaces"], change=False)
         for argv in self.guard.ipv6(time.monotonic(), v6, self.ifaces, configs):
             self.run(argv)
+
+    def rejoin_hotspot(self, now: float) -> None:
+        """Join a listed hotspot in range when Wi-Fi sits idle (pathswitch.hotspot). A
+        hotspot switched off or left behind is the normal case and costs one netsh call."""
+        if not self.cfg.hotspots:
+            return
+        wlans = hotspot.parse_interfaces(
+            self.run(["netsh", "wlan", "show", "interfaces"], change=False)
+        )
+        idle = any(w.state == hotspot.IDLE for w in wlans.values())
+        visible = (
+            hotspot.parse_networks(self.run(["netsh", "wlan", "show", "networks"], change=False))
+            if idle
+            else {}
+        )
+        allowed = self.guard.enabled and self.guard.budget is None
+        pick = self.rejoiner.choose(now, wlans, visible, allowed)
+        if pick is not None:
+            adapter, name = pick
+            self.log(f"HOTSPOT: joining {name} on {adapter} (in range, {adapter} idle)")
+            self.run(hotspot.connect_cmd(adapter, name))
 
     def game_pids(self) -> set[int]:
         out = self.run(["tasklist", "/FO", "CSV", "/NH"], change=False)
@@ -383,6 +407,7 @@ class Watcher:
         """One pass of the loop: each job runs when its deadline in ``due`` has come."""
         if now >= due.interfaces:
             self.refresh_interfaces()
+            self.rejoin_hotspot(now)
             if change := self.health.update(self.primary_samples(), now):
                 self.log(change)
             if not self.dry:

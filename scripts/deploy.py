@@ -7,9 +7,12 @@ key and game list stay out of the repository), and registers the hidden SYSTEM t
 adopted by the new watcher, not broken. Also installs the tray icon (scripts/tray.py) as
 the ``pathswitch-tray`` logon task, and creates the off switch it writes
 (C:\\ProgramData\\pathswitch\\control.json, modifiable by Users) without ever overwriting
-the owner's setting. Status line on the terminal; details in logs/deploy.json.
+the owner's setting. Sets the Windows policy that keeps Wi-Fi connected beside Ethernet,
+so the phone hotspot stays available as a backup (the watcher rejoins it, ``--hotspot``).
+Status line on the terminal; details in logs/deploy.json.
 
     python scripts/deploy.py --relay 203.0.113.7 --peer <key> --game Game.exe=198.51.100.0/24
+    python scripts/deploy.py --hotspot "My Phone"   # a saved Wi-Fi profile to rejoin
     python scripts/deploy.py            # redeploy code, keep the existing config
 """
 
@@ -36,6 +39,10 @@ INSTALL_DIR = Path(r"C:\Program Files\pathswitch")
 TASK_NAME = "pathswitch"
 TRAY_TASK = "pathswitch-tray"
 ARTIFACT = ROOT / "logs" / "deploy.json"
+# "Minimize the number of simultaneous connections" (WcmSvc): 0 lets Wi-Fi stay up beside
+# Ethernet. Under Windows' default, Wi-Fi that dropped was not rejoined while Ethernet was
+# up, and the game lost its backup network (2026-12-14).
+WCM_POLICY_KEY = r"HKLM\SOFTWARE\Policies\Microsoft\Windows\WcmSvc\GroupPolicy"
 
 
 def task_xml(python_exe: str, script: str) -> str:
@@ -104,6 +111,22 @@ def control_acl_cmd(path: Path) -> list[str]:
     return ["icacls", str(path), "/grant", "*S-1-5-32-545:(M)"]
 
 
+def simultaneous_connections_cmd() -> list[str]:
+    """reg argv setting fMinimizeConnections to 0: Wi-Fi may stay up beside Ethernet."""
+    return [
+        "reg",
+        "add",
+        WCM_POLICY_KEY,
+        "/v",
+        "fMinimizeConnections",
+        "/t",
+        "REG_DWORD",
+        "/d",
+        "0",
+        "/f",
+    ]
+
+
 def real_python() -> str:
     """The interpreter itself, not a launcher shim, so SYSTEM can start it directly."""
     exe = Path(sys.base_prefix) / "python.exe"
@@ -126,9 +149,14 @@ def parse_game(spec: str) -> tuple[str, list[str]]:
 
 
 def build_config(
-    existing: dict | None, relay: str | None, peer: str | None, games: list[str] | None = None
+    existing: dict | None,
+    relay: str | None,
+    peer: str | None,
+    games: list[str] | None = None,
+    hotspots: list[str] | None = None,
 ) -> dict:
-    """Merge flags over the installed config; each --game replaces that game's ranges."""
+    """Merge flags over the installed config; each --game replaces that game's ranges, each
+    --hotspot is added to the list once."""
     data = dict(existing or {})
     if relay:
         data["relay"] = relay
@@ -140,6 +168,10 @@ def build_config(
             image, prefixes = parse_game(spec)
             merged[image] = prefixes
         data["games"] = merged
+    if hotspots:
+        names = list(data.get("hotspots") or [])
+        names += [h for h in dict.fromkeys(h.strip() for h in hotspots) if h and h not in names]
+        data["hotspots"] = names
     parse_config(data)  # raises ValueError when incomplete or invalid
     return data
 
@@ -181,11 +213,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--relay")
     ap.add_argument("--peer")
     ap.add_argument("--game", action="append", help="IMAGE=PREFIX[,PREFIX...], repeatable")
+    ap.add_argument("--hotspot", action="append", help="saved Wi-Fi profile to rejoin, repeatable")
     args = ap.parse_args(argv)
     stamp = INSTALL_DIR / "VERSION"
     want = source_hash(ROOT)
     report: dict = {"ok": False, "steps": [], "version": want}
-    flags = bool(args.relay or args.peer or args.game)
+    flags = bool(args.relay or args.peer or args.game or args.hotspot)
     if not flags and stamp.exists() and stamp.read_text("utf-8").strip() == want:
         report["ok"] = True
         report["steps"].append("already installed; nothing to do")
@@ -207,10 +240,15 @@ def install(args: argparse.Namespace, report: dict) -> None:
     if not is_admin():
         raise PermissionError("needs an elevated prompt (task registration, Program Files)")
     existing = json.loads(DEFAULT_PATH.read_text("utf-8")) if DEFAULT_PATH.exists() else None
-    cfg = build_config(existing, args.relay, args.peer, args.game)
+    cfg = build_config(existing, args.relay, args.peer, args.game, args.hotspot)
     DEFAULT_PATH.parent.mkdir(parents=True, exist_ok=True)
     DEFAULT_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
     report["steps"].append(f"config {DEFAULT_PATH}")
+
+    r = _run(simultaneous_connections_cmd())
+    if r.returncode != 0:
+        raise RuntimeError(f"reg add {WCM_POLICY_KEY} failed: {r.stdout}{r.stderr}")
+    report["steps"].append("Wi-Fi may stay connected beside Ethernet (fMinimizeConnections=0)")
 
     # Stop the old watcher first; the new one adopts any routed game it left.
     _run(["schtasks", "/End", "/TN", TASK_NAME])

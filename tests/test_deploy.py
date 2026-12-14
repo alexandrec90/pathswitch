@@ -72,6 +72,14 @@ def test_build_config_game_flag_replaces_one_game_keeps_others():
     assert cfg["games"] == {"Game.exe": ["192.0.2.0/24"], "Other.exe": ["203.0.113.0/24"]}
 
 
+def test_build_config_adds_hotspots_once_keeping_existing():
+    cfg = deploy.build_config(dict(BASE), None, None, None, ["My Phone"])
+    assert cfg["hotspots"] == ["My Phone"]
+    again = deploy.build_config(cfg, None, None, None, ["Spare", "My Phone", " Spare ", ""])
+    assert again["hotspots"] == ["My Phone", "Spare"]
+    assert "hotspots" not in deploy.build_config(dict(BASE), None, None)
+
+
 def test_build_config_refuses_incomplete():
     with pytest.raises(ValueError):
         deploy.build_config(None, "5.6.7.8", "K")
@@ -218,8 +226,8 @@ def test_register_task_raises_when_schtasks_fails(monkeypatch, tmp_path, step):
         deploy.register_task(tmp_path / "watcher.py")
 
 
-def ns(relay=None, peer=None, game=None):
-    return argparse.Namespace(relay=relay, peer=peer, game=game)
+def ns(relay=None, peer=None, game=None, hotspot=None):
+    return argparse.Namespace(relay=relay, peer=peer, game=game, hotspot=hotspot)
 
 
 @pytest.fixture
@@ -256,6 +264,43 @@ def test_install_writes_config_copies_and_registers(target, monkeypatch):
     assert json.loads(deploy.CONTROL_PATH.read_text("utf-8")) == {"enabled": True}
     assert "task pathswitch registered and started" in report["steps"]
     assert report["steps"][-1] == "task pathswitch-tray registered (starts at each logon)"
+    assert deploy.simultaneous_connections_cmd() in target.calls
+
+
+def test_install_keeps_wifi_beside_ethernet_with_the_policy_value_zero():
+    """Windows' default dropped the hotspot while Ethernet was up (2026-12-14)."""
+    cmd = deploy.simultaneous_connections_cmd()
+    assert cmd[:3] == ["reg", "add", deploy.WCM_POLICY_KEY]
+    assert deploy.WCM_POLICY_KEY.endswith(r"\WcmSvc\GroupPolicy")
+    assert cmd[cmd.index("/v") + 1] == "fMinimizeConnections"
+    assert cmd[cmd.index("/t") + 1] == "REG_DWORD"
+    assert cmd[cmd.index("/d") + 1] == "0"
+    assert cmd[-1] == "/f"
+
+
+def test_install_raises_when_the_policy_cannot_be_set(target, monkeypatch):
+    monkeypatch.setattr(deploy, "is_admin", lambda: True)
+    monkeypatch.setattr(deploy, "_run", FakeRun(fail="fMinimizeConnections"))
+    with pytest.raises(RuntimeError, match="fMinimizeConnections|reg add"):
+        deploy.install(ns(relay="5.6.7.8", peer="K", game=["Game.exe=198.51.100.0/24"]), {"steps": []})
+
+
+def test_install_writes_hotspots_to_the_config(target, monkeypatch):
+    monkeypatch.setattr(deploy, "is_admin", lambda: True)
+    deploy.install(
+        ns(relay="5.6.7.8", peer="K", game=["Game.exe=198.51.100.0/24"], hotspot=["My Phone"]),
+        {"steps": []},
+    )
+    assert json.loads(deploy.DEFAULT_PATH.read_text("utf-8"))["hotspots"] == ["My Phone"]
+
+
+def test_main_installs_when_only_a_hotspot_is_given(target, monkeypatch):
+    deploy.INSTALL_DIR.mkdir(parents=True)
+    (deploy.INSTALL_DIR / "VERSION").write_text(deploy.source_hash(ROOT), encoding="utf-8")
+    seen = []
+    monkeypatch.setattr(deploy, "install", lambda args, report: seen.append(args.hotspot))
+    assert deploy.main(["--hotspot", "My Phone"]) == 0
+    assert seen == [["My Phone"]]
 
 
 def test_main_does_nothing_when_already_installed(target):
