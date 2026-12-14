@@ -175,6 +175,18 @@ def delete_route_cmd(prefix: str, iface: str, gateway: str | None = None) -> lis
     return [*cmd, "store=active"]
 
 
+def wg_rebind_cmd(wg_exe: str, tunnel: str) -> list[str]:
+    """argv giving the tunnel a fresh random listen port, so WireGuard reopens its socket.
+
+    WireGuard caches the source address it last sent from and keeps it while that path
+    still delivers, so a new relay /32 via another network is ignored until the old
+    network fails outright (2026-12-13: the game stayed on a slow Rogers for minutes
+    after the switch). A new socket looks the route up again; the relay sees the new
+    source and roams to it within one packet, and the session inside survives.
+    """
+    return [wg_exe, "set", tunnel, "listen-port", "0"]
+
+
 def wg_allowed_ips_cmd(wg_exe: str, tunnel: str, peer: str, prefixes: list[str]) -> list[str]:
     if not prefixes:
         raise ValueError("a peer needs at least one allowed prefix")

@@ -409,6 +409,7 @@ class Watcher:
             self.run(winnet.delete_route_cmd(relay, *self.override))
         if want is not None:
             self.run(winnet.add_route_cmd(relay, *want))
+        self.run(winnet.wg_rebind_cmd(self.cfg.wg_exe, self.cfg.tunnel))
         self.override = want
 
     def startup(self, now: float) -> None:
