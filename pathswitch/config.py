@@ -107,11 +107,14 @@ def parse_config(data: object) -> Config:
         value = kwargs.get(key, getattr(Config, key))
         if not isinstance(value, int) or isinstance(value, bool) or value < 0:
             raise ValueError(f"{key} must be a whole number of MB, 0 or more: {value!r}")
-    managed = kwargs.get("ipv6_managed", list(Config.ipv6_managed))
+    kwargs["ipv6_managed"] = _parse_managed(kwargs.get("ipv6_managed", list(Config.ipv6_managed)))
+    return Config(**kwargs)
+
+
+def _parse_managed(managed: object) -> tuple[str, ...]:
     if not isinstance(managed, list) or not all(isinstance(a, str) and a for a in managed):
         raise ValueError(f"ipv6_managed must be a list of adapter names: {managed!r}")
-    kwargs["ipv6_managed"] = tuple(managed)
-    return Config(**kwargs)
+    return tuple(managed)
 
 
 def load_config(path: Path = DEFAULT_PATH) -> Config:

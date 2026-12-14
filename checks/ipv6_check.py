@@ -52,7 +52,7 @@ def has_ipv4_gateway(ipv4_config: str, adapter: str) -> bool:
 
 
 def _netsh(*args: str) -> str:
-    r = subprocess.run(
+    r = subprocess.run(  # noqa: S603 - args are this module's own literals, never input
         ["netsh", "interface", *args],  # noqa: S607 - netsh ships in System32, always on PATH
         capture_output=True,
         text=True,
