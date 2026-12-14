@@ -622,3 +622,74 @@ def test_rejoin_in_dry_run_only_logs_the_join(hw, monkeypatch):
     assert "DRY netsh wlan connect name=My Phone interface=Wi-Fi" in hw.log_path.read_text(
         encoding="utf-8"
     )
+
+
+ROUTES_LEFT_ROUTED = """
+Publish  Type      Met  Prefix                    Idx  Gateway/Interface Name
+-------  --------  ---  ------------------------  ---  ------------------------
+No       Manual    0    0.0.0.0/0                   7  10.20.0.1
+No       Manual    1    198.51.100.0/24            52  pathswitch
+No       Manual    1    203.0.113.7/32             21  192.168.42.129
+"""
+
+
+@pytest.fixture
+def restart(w, monkeypatch):
+    """A watcher starting over a machine: ``w.routes`` and ``w.pids`` are what it finds."""
+    w.ifaces = {"Hotel": (7, True), "Phone": (21, True), "pathswitch": (52, True)}
+    w.routes = ""
+    w.pids = set()
+    monkeypatch.setattr(
+        w,
+        "run",
+        lambda argv, change=True: w.calls.append(argv) or (w.routes if "route" in argv else ""),
+    )
+    monkeypatch.setattr(w, "game_pids", lambda: set(w.pids))
+    return w
+
+
+def test_startup_adopts_a_routed_session_and_its_backup_path(restart):
+    restart.routes, restart.pids = ROUTES_LEFT_ROUTED, {42}
+    watcher.startup(restart, 100.0)
+    assert restart.game_on and restart.session == launchmode.RELAY
+    assert restart.override == ("Phone", "192.168.42.129")
+    assert restart.selector.current == "Phone"
+    assert restart.games.update({42}) is True  # adopted: still the routed session
+    assert "adopted running routed game session (pid [42], path Phone)" in (
+        restart.log_path.read_text(encoding="utf-8")
+    )
+
+
+def test_startup_adopts_a_session_on_the_primary_path(restart):
+    restart.routes = "\n".join(ROUTES_LEFT_ROUTED.splitlines()[:-1])
+    restart.pids = {42}
+    watcher.startup(restart, 100.0)
+    assert restart.game_on and restart.override is None and restart.selector.current is None
+
+
+def test_startup_leaves_a_running_game_alone_without_its_routes(restart):
+    restart.pids = {42}
+    watcher.startup(restart, 100.0)
+    assert not restart.game_on and restart.session is None
+    assert restart.games.preexisting == {42}
+    assert "game already running (pid [42])" in restart.log_path.read_text(encoding="utf-8")
+
+
+def test_startup_with_routes_but_no_game_does_not_adopt(restart):
+    restart.routes = ROUTES_LEFT_ROUTED
+    watcher.startup(restart, 100.0)
+    assert not restart.game_on and restart.override is None
+
+
+def test_cleanup_leftovers_removes_relay_and_game_routes(restart):
+    restart.dry = False
+    watcher.cleanup_leftovers(restart)
+    assert restart.calls == [
+        ["route", "delete", "203.0.113.7"],
+        *watcher.game_route_cmds(restart.cfg, on=False),
+    ]
+
+
+def test_cleanup_leftovers_in_dry_run_touches_nothing(restart):
+    watcher.cleanup_leftovers(restart)
+    assert restart.calls == []
