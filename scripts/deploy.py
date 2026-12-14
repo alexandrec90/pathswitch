@@ -4,8 +4,10 @@ Copies the pathswitch package and scripts/watcher.py to C:\\Program Files\\paths
 writes C:\\ProgramData\\pathswitch\\config.json from the flags given (the relay address,
 key and game list stay out of the repository), and registers the hidden SYSTEM task
 ``pathswitch``, replacing whatever version ran before. A routed game in progress is
-adopted by the new watcher, not broken. Status line on the terminal; details in
-logs/deploy.json.
+adopted by the new watcher, not broken. Also installs the tray icon (scripts/tray.py) as
+the ``pathswitch-tray`` logon task, and creates the off switch it writes
+(C:\\ProgramData\\pathswitch\\control.json, modifiable by Users) without ever overwriting
+the owner's setting. Status line on the terminal; details in logs/deploy.json.
 
     python scripts/deploy.py --relay 203.0.113.7 --peer <key> --game Game.exe=198.51.100.0/24
     python scripts/deploy.py            # redeploy code, keep the existing config
@@ -27,10 +29,12 @@ from xml.sax.saxutils import escape
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from pathswitch.config import DEFAULT_PATH, parse_config
+from pathswitch.control import CONTROL_PATH, control_text
 
 ROOT = Path(__file__).resolve().parent.parent
 INSTALL_DIR = Path(r"C:\Program Files\pathswitch")
 TASK_NAME = "pathswitch"
+TRAY_TASK = "pathswitch-tray"
 ARTIFACT = ROOT / "logs" / "deploy.json"
 
 
@@ -68,10 +72,48 @@ def task_xml(python_exe: str, script: str) -> str:
 """
 
 
+def tray_task_xml(pythonw_exe: str, script: str) -> str:
+    """The tray at every user's logon, in their own session, unelevated (any member of
+    Users), so it can show an icon and write only what that user may write."""
+    args = escape(f'"{script}"')
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>pathswitch tray icon (off switch, status)</Description></RegistrationInfo>
+  <Triggers>
+    <LogonTrigger><Enabled>true</Enabled></LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author"><GroupId>S-1-5-32-545</GroupId><RunLevel>LeastPrivilege</RunLevel></Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author">
+    <Exec><Command>{escape(pythonw_exe)}</Command><Arguments>{args}</Arguments></Exec>
+  </Actions>
+</Task>
+"""
+
+
+def control_acl_cmd(path: Path) -> list[str]:
+    """icacls argv letting local Users modify the off switch, and only that file."""
+    return ["icacls", str(path), "/grant", "*S-1-5-32-545:(M)"]
+
+
 def real_python() -> str:
     """The interpreter itself, not a launcher shim, so SYSTEM can start it directly."""
     exe = Path(sys.base_prefix) / "python.exe"
     return str(exe if exe.exists() else Path(sys.executable).resolve())
+
+
+def windowless(python_exe: str) -> str:
+    """pythonw.exe beside ``python_exe``, so the tray opens no console; python.exe if absent."""
+    exe = Path(python_exe).with_name("pythonw.exe")
+    return str(exe) if exe.exists() else python_exe
 
 
 def parse_game(spec: str) -> tuple[str, list[str]]:
@@ -103,8 +145,12 @@ def build_config(
 
 
 def source_files(root: Path) -> list[Path]:
-    """What gets installed: the package's modules and the watcher script."""
-    return [*sorted((root / "pathswitch").glob("*.py")), root / "scripts" / "watcher.py"]
+    """What gets installed: the package's modules, the watcher and the tray."""
+    return [
+        *sorted((root / "pathswitch").glob("*.py")),
+        root / "scripts" / "watcher.py",
+        root / "scripts" / "tray.py",
+    ]
 
 
 def source_hash(root: Path) -> str:
@@ -187,20 +233,42 @@ def install(args: argparse.Namespace, report: dict) -> None:
     (INSTALL_DIR / "scripts").mkdir(parents=True, exist_ok=True)
     script = INSTALL_DIR / "scripts" / "watcher.py"
     shutil.copy2(ROOT / "scripts" / "watcher.py", script)
+    tray = INSTALL_DIR / "scripts" / "tray.py"
+    shutil.copy2(ROOT / "scripts" / "tray.py", tray)
     report["steps"].append(f"copied to {INSTALL_DIR}")
 
+    ensure_switch(report)
     register_task(script)
     report["steps"].append(f"task {TASK_NAME} registered and started")
+    register(TRAY_TASK, tray_task_xml(windowless(real_python()), str(tray)))
+    report["steps"].append(f"task {TRAY_TASK} registered (starts at each logon)")
+
+
+def ensure_switch(report: dict) -> None:
+    """Create the off switch (on) when absent, never overwriting the owner's choice, and let
+    Users modify it so the unelevated tray can."""
+    if not CONTROL_PATH.exists():
+        CONTROL_PATH.parent.mkdir(parents=True, exist_ok=True)
+        CONTROL_PATH.write_text(control_text(True), encoding="utf-8")
+    r = _run(control_acl_cmd(CONTROL_PATH))
+    if r.returncode != 0:
+        raise RuntimeError(f"icacls failed: {r.stdout}{r.stderr}")
+    report["steps"].append(f"off switch {CONTROL_PATH} (Users may modify)")
+
+
+def register(name: str, xml_text: str) -> None:
+    """Register (or replace) the task ``name`` from its XML; raise on failure."""
+    with tempfile.TemporaryDirectory() as td:
+        xml = Path(td) / "task.xml"
+        xml.write_text(xml_text, encoding="utf-16")
+        r = _run(["schtasks", "/Create", "/TN", name, "/XML", str(xml), "/F"])
+        if r.returncode != 0:
+            raise RuntimeError(f"schtasks /Create failed: {r.stdout}{r.stderr}")
 
 
 def register_task(script: Path) -> None:
     """Register the hidden SYSTEM task for ``script`` and start it; raise on failure."""
-    with tempfile.TemporaryDirectory() as td:
-        xml = Path(td) / "task.xml"
-        xml.write_text(task_xml(real_python(), str(script)), encoding="utf-16")
-        r = _run(["schtasks", "/Create", "/TN", TASK_NAME, "/XML", str(xml), "/F"])
-        if r.returncode != 0:
-            raise RuntimeError(f"schtasks /Create failed: {r.stdout}{r.stderr}")
+    register(TASK_NAME, task_xml(real_python(), str(script)))
     r = _run(["schtasks", "/Run", "/TN", TASK_NAME])
     if r.returncode != 0:
         raise RuntimeError(f"schtasks /Run failed: {r.stdout}{r.stderr}")

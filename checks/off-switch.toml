@@ -1,0 +1,24 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`):
+# written from the owner's request, run by a checker that never saw the fix, and measured
+# again on every health run once it passes.
+
+request = "There should be a taskbar tray icon to toggle the whole system off in case anything goes wrong, so I am never locked in a state where the network is inaccessible because of a bug, with no way to fix it since Claude needs internet."
+symptom = "The watcher changes routes as SYSTEM with no visible control; a bug in it could leave the network broken with no one-click way out."
+asked = "2026-12-13"
+on = "DESKTOP-ML5F3PJ"
+
+run = [
+  '"{python}" "{checkout}\checks\tray_check.py" report',
+]
+
+# The tray icon is running in the owner's session.
+[measure.tray_running]
+min = 1
+
+# The watcher is alive and answering the off switch: its status is fresh.
+[measure.status_age_s]
+max = 30
+
+# The off switch file exists and the owner's account can write it.
+[measure.switch_writable]
+min = 1

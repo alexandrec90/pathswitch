@@ -1,0 +1,26 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`):
+# written from the owner's request, run by a checker that never saw the fix, and measured
+# again on every health run once it passes.
+#
+# It reads the watcher's data ledger (C:\ProgramData\pathswitch\usage.json): bytes that
+# crossed backup networks (the phone hotspot) this month, and how much of that crossed
+# after the owner's cap was reached.
+
+request = "Data is limited on mobile. The hotspot must not be used to improve video watching, and nothing going awry may silently use up all my data: put safeguards in place."
+symptom = "A backup network (the phone hotspot) carries only the game's tunnel, but a bug or a long session could run up its data with nobody noticing."
+asked = "2026-12-13"
+# The PC that plays and runs the watcher.
+on = "DESKTOP-ML5F3PJ"
+
+run = [
+  '"{python}" "{checkout}\checks\usage_check.py" report C:\ProgramData\pathswitch\usage.json',
+]
+
+# Backup traffic that crossed after the monthly or daily cap was reached: none beyond
+# the probes in flight when it was hit.
+[measure.over_cap_mb]
+max = 5
+
+# The ledger is being kept (the watcher wrote it within the last ten minutes).
+[measure.ledger_age_s]
+max = 600
