@@ -1,0 +1,29 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`):
+# written from the owner's request, run by a checker that never saw the fix, and measured
+# again on every health run once it passes.
+#
+# It reads the path watcher's per-minute log of routed play: the relay's latency and loss
+# over every network the PC was on (home Ethernet, a phone hotspot, hotel Wi-Fi, ...), and
+# which one carried the game.
+
+request = "Keep the game connection optimal: when another network (e.g. the phone hotspot) is significantly better than the main one (not only when the main one is down), switch the game to it; never switch for a small difference, and never move YouTube or other data-heavy traffic onto it. Make it network agnostic, so it works with any combination of networks, e.g. playing on hotel Wi-Fi."
+symptom = "Died at level 96 in Diablo II Resurrected when the Rogers 5G link dropped for about ten minutes (2026-12-12 17:11); the router path also stalls for 1-4 s roughly once a minute."
+asked = "2026-12-13"
+# The PC that plays and runs the watcher.
+on = "DESKTOP-ML5F3PJ"
+
+run = [
+  '"{python}" "{checkout}\checks\path_check.py" report C:\ProgramData\netlog --days 7',
+]
+
+# Enough real play measured on two or more networks for the result to mean anything.
+[measure.game_minutes]
+min = 30
+
+# Minutes the game spent on a clearly worse network (by 50 ms of latency-plus-loss score).
+[measure.worse_minutes_pct]
+max = 5
+
+# Networks are discovered, not named in config: at least two measured during play.
+[measure.networks_seen]
+min = 2

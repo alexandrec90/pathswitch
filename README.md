@@ -2,6 +2,23 @@
 
 Game connection failover: WireGuard relay, best-path selection across any networks
 
+A game's server traffic (and nothing else) rides a WireGuard tunnel to a small relay VM.
+The watcher (`scripts/watcher.py`, a hidden SYSTEM task) discovers every network the PC
+is on: home Ethernet, a phone hotspot, hotel Wi-Fi, USB tethering, in any combination.
+It probes the relay over each one with UDP and moves the tunnel to another network when
+the current one fails or another is clearly better. WireGuard roams, so the game stays
+connected through the switch. Everything else on the PC stays on the network Windows
+picked.
+
+| Piece | Where |
+| --- | --- |
+| selection rules (thresholds, hysteresis) | `pathswitch/pathquality.py` |
+| network discovery, routes | `pathswitch/winnet.py` |
+| games and the relay | `C:\ProgramData\pathswitch\config.json` (`pathswitch/config.py` documents it) |
+| install on a PC | `python scripts/deploy.py --relay <ip> --peer <key> --game Game.exe=<prefix>,...` (elevated) |
+| relay probe echo | `relay/setup.py`, run on the VM with sudo |
+| logs | `C:\ProgramData\netlog\pathswitch.log`, per-minute `pathswitch-YYYY-MM-DD.csv` |
+
 Generated from [devkit](https://github.com/alexandrec90/devkit)'s project
 template. The agent harness in `scripts/hooks/` is vendored from there — see
 `CLAUDE.md`, "Vendored agent harness".
