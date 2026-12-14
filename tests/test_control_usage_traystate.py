@@ -60,6 +60,22 @@ def test_parse_subinterfaces_sums_in_and_out():
     assert usage.parse_subinterfaces("") == {}
 
 
+SUBINTERFACES_V6 = """
+       MTU  MediaSenseState      Bytes In     Bytes Out  Interface
+----------  ---------------  ------------  ------------  -------------
+      1440                1     455983696      52170470  Wi-Fi
+      1440                1     809209316      66709945  Ethernet
+"""
+
+
+def test_parse_subinterfaces_adds_ipv6_to_ipv4():
+    """Regression 2026-12-13: Windows sent IPv6 over the hotspot (its route won on metric)
+    and ~500 MB went uncounted, because only the IPv4 table was read."""
+    t = usage.parse_subinterfaces(SUBINTERFACES + SUBINTERFACES_V6)
+    assert t["Wi-Fi"] == 2121438 + 2378554 + 455983696 + 52170470
+    assert t["Ethernet"] == 156296374 + 55100210 + 809209316 + 66709945
+
+
 def test_update_counts_only_backups_between_two_readings():
     first = usage.update(
         usage.Ledger(), "2026-12-13", {"Wi-Fi": 100, "Ethernet": 5}, {"Wi-Fi"}, CAPS
