@@ -36,16 +36,33 @@ def w(tmp_path, monkeypatch):
 
 
 def test_sync_route_adds_then_moves_then_removes_override(w):
+    rebind = winnet.wg_rebind_cmd(w.cfg.wg_exe, "pathswitch")
     w.selector.current = "Phone"
     w.sync_route("test")
-    assert w.calls == [winnet.add_route_cmd("203.0.113.7/32", "Phone", "192.168.42.129")]
+    assert w.calls == [winnet.add_route_cmd("203.0.113.7/32", "Phone", "192.168.42.129"), rebind]
     w.calls.clear()
     w.sync_route(None)
     assert w.calls == []  # already in place
     w.selector.current = None
     w.sync_route("back")
-    assert w.calls == [winnet.delete_route_cmd("203.0.113.7/32", "Phone", "192.168.42.129")]
+    assert w.calls == [
+        winnet.delete_route_cmd("203.0.113.7/32", "Phone", "192.168.42.129"),
+        rebind,
+    ]
     assert w.override is None
+
+
+def test_every_path_change_makes_wireguard_reopen_its_socket(w):
+    """Regression 2026-12-13 (live D2R, relay delaying Rogers by 200 ms): pathswitch added
+    the relay /32 via the hotspot, but WireGuard kept sending from the Ethernet source it
+    had cached while Ethernet still answered, so the game stayed on the slow path until
+    the listen port was changed by hand. Each route change must end with that rebind."""
+    rebind = winnet.wg_rebind_cmd(w.cfg.wg_exe, "pathswitch")
+    for current in ("Phone", None, "Phone"):
+        w.calls.clear()
+        w.selector.current = current
+        w.sync_route("change")
+        assert w.calls[-1] == rebind
 
 
 def test_sync_route_readds_when_gateway_changes(w):
@@ -57,6 +74,7 @@ def test_sync_route_readds_when_gateway_changes(w):
     assert w.calls == [
         winnet.delete_route_cmd("203.0.113.7/32", "Phone", "192.168.42.129"),
         winnet.add_route_cmd("203.0.113.7/32", "Phone", "192.168.42.1"),
+        winnet.wg_rebind_cmd(w.cfg.wg_exe, "pathswitch"),
     ]
 
 
@@ -84,6 +102,7 @@ def test_game_off_clears_override_and_routes(w):
     w.calls.clear()
     w.set_game(False, now=200.0)
     assert winnet.delete_route_cmd("203.0.113.7/32", "Phone", "192.168.42.129") in w.calls
+    assert winnet.wg_rebind_cmd(w.cfg.wg_exe, "pathswitch") in w.calls
     assert winnet.delete_route_cmd("198.51.100.0/24", "pathswitch") in w.calls
     assert w.game_on is False
 
