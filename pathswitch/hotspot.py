@@ -53,7 +53,9 @@ def parse_interfaces(text: str) -> dict[str, Wlan]:
         elif name is not None:
             fields[name][key] = value
     return {
-        n: Wlan(f.get("State", ""), f.get("SSID") or None) for n, f in fields.items() if "State" in f
+        n: Wlan(f.get("State", ""), f.get("SSID") or None)
+        for n, f in fields.items()
+        if "State" in f
     }
 
 

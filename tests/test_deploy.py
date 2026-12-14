@@ -282,7 +282,9 @@ def test_install_raises_when_the_policy_cannot_be_set(target, monkeypatch):
     monkeypatch.setattr(deploy, "is_admin", lambda: True)
     monkeypatch.setattr(deploy, "_run", FakeRun(fail="fMinimizeConnections"))
     with pytest.raises(RuntimeError, match="fMinimizeConnections|reg add"):
-        deploy.install(ns(relay="5.6.7.8", peer="K", game=["Game.exe=198.51.100.0/24"]), {"steps": []})
+        deploy.install(
+            ns(relay="5.6.7.8", peer="K", game=["Game.exe=198.51.100.0/24"]), {"steps": []}
+        )
 
 
 def test_install_writes_hotspots_to_the_config(target, monkeypatch):
