@@ -1,22 +1,12 @@
-import importlib.util
 import socket
 import threading
-from pathlib import Path
+
+from scriptload import load_script
 
 from pathswitch import udpprobe
 
-ROOT = Path(__file__).resolve().parent.parent
-
-
-def load(name, rel):
-    spec = importlib.util.spec_from_file_location(name, ROOT / rel)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-udpecho = load("udpecho", "relay/udpecho.py")
-setup = load("relay_setup", "relay/setup.py")
+udpecho = load_script("udpecho", "relay/udpecho.py")
+setup = load_script("relay_setup", "relay/setup.py")
 
 # ---- probe format ----
 

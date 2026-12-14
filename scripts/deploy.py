@@ -24,11 +24,11 @@ import tempfile
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from pathswitch.config import DEFAULT_PATH, parse_config
 
+ROOT = Path(__file__).resolve().parent.parent
 INSTALL_DIR = Path(r"C:\Program Files\pathswitch")
 TASK_NAME = "pathswitch"
 ARTIFACT = ROOT / "logs" / "deploy.json"
@@ -104,7 +104,7 @@ def build_config(
 
 def source_files(root: Path) -> list[Path]:
     """What gets installed: the package's modules and the watcher script."""
-    return sorted((root / "pathswitch").glob("*.py")) + [root / "scripts" / "watcher.py"]
+    return [*sorted((root / "pathswitch").glob("*.py")), root / "scripts" / "watcher.py"]
 
 
 def source_hash(root: Path) -> str:
@@ -116,83 +116,94 @@ def source_hash(root: Path) -> str:
 
 
 def is_admin() -> bool:
-    try:
-        return bool(ctypes.windll.shell32.IsUserAnAdmin())
-    except AttributeError:
+    windll = getattr(ctypes, "windll", None)  # absent off Windows
+    if windll is None:
         return False
+    return bool(windll.shell32.IsUserAnAdmin())
 
 
 def _run(argv: list[str]) -> subprocess.CompletedProcess:
-    return subprocess.run(argv, capture_output=True, text=True, check=False)  # noqa: S603 - fixed argv
+    return subprocess.run(argv, capture_output=True, text=True, check=False)
 
 
-def main() -> int:
+# What an install step raises: file and process errors, a bad config, a failed schtasks.
+INSTALL_ERRORS = (OSError, ValueError, RuntimeError, subprocess.SubprocessError)
+
+
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--relay")
     ap.add_argument("--peer")
     ap.add_argument("--game", action="append", help="IMAGE=PREFIX[,PREFIX...], repeatable")
-    args = ap.parse_args()
-    report: dict = {"ok": False, "steps": []}
+    args = ap.parse_args(argv)
     stamp = INSTALL_DIR / "VERSION"
     want = source_hash(ROOT)
-    report["version"] = want
+    report: dict = {"ok": False, "steps": [], "version": want}
     flags = bool(args.relay or args.peer or args.game)
-    try:
-        if not flags and stamp.exists() and stamp.read_text("utf-8").strip() == want:
-            report["ok"] = True
-            report["steps"].append("already installed; nothing to do")
-            raise StopIteration
-        if not is_admin():
-            raise PermissionError("needs an elevated prompt (task registration, Program Files)")
-        existing = json.loads(DEFAULT_PATH.read_text("utf-8")) if DEFAULT_PATH.exists() else None
-        cfg = build_config(existing, args.relay, args.peer, args.game)
-        DEFAULT_PATH.parent.mkdir(parents=True, exist_ok=True)
-        DEFAULT_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
-        report["steps"].append(f"config {DEFAULT_PATH}")
-
-        # Stop the old watcher first; the new one adopts any routed game it left.
-        _run(["schtasks", "/End", "/TN", TASK_NAME])
-        _run(
-            [
-                "powershell",
-                "-NoProfile",
-                "-Command",
-                "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and "
-                "$_.CommandLine -like '*pathswitch*watcher.py*' } | "
-                "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }",
-            ]
-        )
-        report["steps"].append("stopped old watcher")
-
-        pkg = INSTALL_DIR / "pathswitch"
-        if pkg.exists():
-            shutil.rmtree(pkg)
-        shutil.copytree(ROOT / "pathswitch", pkg, ignore=shutil.ignore_patterns("__pycache__"))
-        (INSTALL_DIR / "scripts").mkdir(parents=True, exist_ok=True)
-        script = INSTALL_DIR / "scripts" / "watcher.py"
-        shutil.copy2(ROOT / "scripts" / "watcher.py", script)
-        report["steps"].append(f"copied to {INSTALL_DIR}")
-
-        with tempfile.TemporaryDirectory() as td:
-            xml = Path(td) / "task.xml"
-            xml.write_text(task_xml(real_python(), str(script)), encoding="utf-16")
-            r = _run(["schtasks", "/Create", "/TN", TASK_NAME, "/XML", str(xml), "/F"])
-            if r.returncode != 0:
-                raise RuntimeError(f"schtasks /Create failed: {r.stdout}{r.stderr}")
-        r = _run(["schtasks", "/Run", "/TN", TASK_NAME])
-        if r.returncode != 0:
-            raise RuntimeError(f"schtasks /Run failed: {r.stdout}{r.stderr}")
-        report["steps"].append(f"task {TASK_NAME} registered and started")
-        stamp.write_text(want, encoding="utf-8")
+    if not flags and stamp.exists() and stamp.read_text("utf-8").strip() == want:
         report["ok"] = True
-    except StopIteration:
-        pass
-    except Exception as e:
-        report["error"] = repr(e)
+        report["steps"].append("already installed; nothing to do")
+    else:
+        try:
+            install(args, report)
+            stamp.write_text(want, encoding="utf-8")
+            report["ok"] = True
+        except INSTALL_ERRORS as e:
+            report["error"] = repr(e)
     ARTIFACT.parent.mkdir(parents=True, exist_ok=True)
     ARTIFACT.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(("deployed" if report["ok"] else "deploy FAILED") + f" - details in {ARTIFACT}")
     return 0 if report["ok"] else 1
+
+
+def install(args: argparse.Namespace, report: dict) -> None:
+    """Write the config, replace the installed copy and (re)register the task."""
+    if not is_admin():
+        raise PermissionError("needs an elevated prompt (task registration, Program Files)")
+    existing = json.loads(DEFAULT_PATH.read_text("utf-8")) if DEFAULT_PATH.exists() else None
+    cfg = build_config(existing, args.relay, args.peer, args.game)
+    DEFAULT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    DEFAULT_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    report["steps"].append(f"config {DEFAULT_PATH}")
+
+    # Stop the old watcher first; the new one adopts any routed game it left.
+    _run(["schtasks", "/End", "/TN", TASK_NAME])
+    _run(
+        [
+            "powershell",
+            "-NoProfile",
+            "-Command",
+            "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and "
+            "$_.CommandLine -like '*pathswitch*watcher.py*' } | "
+            "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }",
+        ]
+    )
+    report["steps"].append("stopped old watcher")
+
+    pkg = INSTALL_DIR / "pathswitch"
+    if pkg.exists():
+        shutil.rmtree(pkg)
+    shutil.copytree(ROOT / "pathswitch", pkg, ignore=shutil.ignore_patterns("__pycache__"))
+    (INSTALL_DIR / "scripts").mkdir(parents=True, exist_ok=True)
+    script = INSTALL_DIR / "scripts" / "watcher.py"
+    shutil.copy2(ROOT / "scripts" / "watcher.py", script)
+    report["steps"].append(f"copied to {INSTALL_DIR}")
+
+    register_task(script)
+    report["steps"].append(f"task {TASK_NAME} registered and started")
+
+
+def register_task(script: Path) -> None:
+    """Register the hidden SYSTEM task for ``script`` and start it; raise on failure."""
+    with tempfile.TemporaryDirectory() as td:
+        xml = Path(td) / "task.xml"
+        xml.write_text(task_xml(real_python(), str(script)), encoding="utf-16")
+        r = _run(["schtasks", "/Create", "/TN", TASK_NAME, "/XML", str(xml), "/F"])
+        if r.returncode != 0:
+            raise RuntimeError(f"schtasks /Create failed: {r.stdout}{r.stderr}")
+    r = _run(["schtasks", "/Run", "/TN", TASK_NAME])
+    if r.returncode != 0:
+        raise RuntimeError(f"schtasks /Run failed: {r.stdout}{r.stderr}")
 
 
 if __name__ == "__main__":

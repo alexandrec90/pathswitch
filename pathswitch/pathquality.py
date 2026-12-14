@@ -118,6 +118,22 @@ def _rank(stats: PathStats, policy: Policy) -> float:
     return float("inf") if s is None else s
 
 
+# (current, reason): reason is None when nothing changed.
+Decision = tuple[str | None, str | None]
+
+
+@dataclass(frozen=True)
+class _View:
+    """One decision's inputs, resolved once: the active path and its rivals."""
+
+    now: float
+    primary: str | None
+    act: str
+    a: PathStats
+    others: dict[str, PathStats]
+    on_path_s: float
+
+
 @dataclass
 class Selector:
     """Holds the chosen path and the timers behind the hysteresis.
@@ -152,65 +168,99 @@ class Selector:
         ``paths`` holds every usable network by name, the primary among them.
         ``tunnel_silent_s`` is how long the tunnel itself has gone without a reply.
         """
-        p = self.policy
+        if (gone := self._current_invalid(now, paths, primary)) is not None:
+            return gone
+        act = self.active(primary)
+        if act is None or act not in paths:
+            return self.current, None
         banned = self.banned(now)
+        v = _View(
+            now=now,
+            primary=primary,
+            act=act,
+            a=paths[act],
+            others={k: s for k, s in paths.items() if k != act and k not in banned},
+            on_path_s=now - self.since,
+        )
+        if (r := self._tunnel_blocked(v, tunnel_silent_s)) is not None:
+            return r
+        if (r := self._outage(v)) is not None:
+            return r
+        if (r := self._return_to_primary(v)) is not None:
+            return r
+        return self._quality(v)
+
+    def _current_invalid(
+        self, now: float, paths: dict[str, PathStats], primary: str | None
+    ) -> Decision | None:
+        """Rule 0: the pinned backup vanished or is now the primary itself."""
         if self.current is not None and self.current not in paths:
             return self._set(None, now, f"{self.current} gone")
         if self.current is not None and self.current == primary:
             return self._set(None, now, f"{primary} became the primary")
-        act = self.active(primary)
-        if act is None or act not in paths:
+        return None
+
+    def _tunnel_blocked(self, v: _View, tunnel_silent_s: float) -> Decision | None:
+        """Rule 1: the path answers but the tunnel over it does not."""
+        p = self.policy
+        if min(tunnel_silent_s, v.on_path_s) < p.tunnel_dead_s:
+            return None
+        if not alive(v.a, v.now, p.outage_s):
+            return None
+        target = self._best_alive(v.now, v.others, v.primary)
+        if target is None:
+            return None
+        self._banned[v.act] = v.now + p.ban_s
+        return self._switch(target, v.primary, v.now, f"tunnel blocked on {v.act}")
+
+    def _outage(self, v: _View) -> Decision | None:
+        """Rule 2: the active path stopped answering."""
+        if alive(v.a, v.now, self.policy.outage_s):
+            return None
+        target = self._best_alive(v.now, v.others, v.primary)
+        if target is None:
             return self.current, None
-        a = paths[act]
-        others = {k: v for k, v in paths.items() if k != act and k not in banned}
+        return self._switch(target, v.primary, v.now, f"{v.act} outage")
 
-        on_path_s = now - self.since
-        if min(tunnel_silent_s, on_path_s) >= p.tunnel_dead_s and alive(a, now, p.outage_s):
-            target = self._best_alive(now, others, primary)
-            if target is not None:
-                self._banned[act] = now + p.ban_s
-                return self._switch(target, primary, now, f"tunnel blocked on {act}")
-
-        if not alive(a, now, p.outage_s):
-            target = self._best_alive(now, others, primary)
-            if target is not None:
-                return self._switch(target, primary, now, f"{act} outage")
-            return self.current, None
-
-        if self.current is not None and primary in others:
-            ps, cs = paths[primary].score(p), a.score(p)
-            good_enough = (
-                ps is not None
-                and alive(paths[primary], now, p.outage_s)
-                and (cs is None or ps <= cs + p.return_margin_ms)
-            )
-            if good_enough:
-                self._better_since = None
-                if self._ok_since is None:
-                    self._ok_since = now
-                if now - self._ok_since >= p.return_hold_s:
-                    return self._set(None, now, f"{primary} good again: {ps:.0f} vs {cs}")
-                return self.current, None
-            self._ok_since = None
-
-        cs = a.score(p)
-        scored = [(s, k) for k, v in others.items() if (s := v.score(p)) is not None]
-        best = min(scored) if scored else None
-        clearly_better = (
-            cs is not None
-            and best is not None
-            and cs - best[0] >= p.switch_margin_ms
-            and best[0] <= cs * p.switch_ratio
+    def _return_to_primary(self, v: _View) -> Decision | None:
+        """Rule 3: on a backup, go home once the primary has been good enough for long."""
+        if self.current is None or v.primary not in v.others:
+            return None
+        p = self.policy
+        prim = v.others[v.primary]
+        ps, cs = prim.score(p), v.a.score(p)
+        good_enough = (
+            ps is not None
+            and alive(prim, v.now, p.outage_s)
+            and (cs is None or ps <= cs + p.return_margin_ms)
         )
-        if not clearly_better:
+        if not good_enough:
+            self._ok_since = None
+            return None
+        self._better_since = None
+        if self._ok_since is None:
+            self._ok_since = v.now
+        if v.now - self._ok_since >= p.return_hold_s:
+            return self._set(None, v.now, f"{v.primary} good again: {ps:.0f} vs {cs}")
+        return self.current, None
+
+    def _quality(self, v: _View) -> Decision:
+        """Rule 4: another path clearly better, for long enough, after the dwell time."""
+        p = self.policy
+        cs = v.a.score(p)
+        scored = [(s, k) for k, st in v.others.items() if (s := st.score(p)) is not None]
+        if cs is None or not scored:
             self._better_since = None
             return self.current, None
-        assert best is not None and cs is not None
+        best_score, best = min(scored)
+        if cs - best_score < p.switch_margin_ms or best_score > cs * p.switch_ratio:
+            self._better_since = None
+            return self.current, None
         if self._better_since is None:
-            self._better_since = now
-        if now - self._better_since >= p.switch_hold_s and on_path_s >= p.min_dwell_s:
+            self._better_since = v.now
+        if v.now - self._better_since >= p.switch_hold_s and v.on_path_s >= p.min_dwell_s:
             return self._switch(
-                best[1], primary, now, f"{best[1]} better: {act} {cs:.0f} vs {best[0]:.0f}"
+                best, v.primary, v.now, f"{best} better: {v.act} {cs:.0f} vs {best_score:.0f}"
             )
         return self.current, None
 

@@ -1,12 +1,9 @@
 import csv
 import datetime as dt
-import importlib.util
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("path_check", ROOT / "checks" / "path_check.py")
-path_check = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(path_check)
+from scriptload import load_script
+
+path_check = load_script("path_check", "checks/path_check.py")
 
 FIELDS = ["time", "path", "active", "primary", "n", "loss", "p50", "p90"]
 

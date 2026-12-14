@@ -29,6 +29,7 @@ import threading
 import time
 import traceback
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -82,6 +83,15 @@ class Prober:
             self.stop.wait(max(0.05, (step or 1.0) - (time.monotonic() - start)))
 
 
+@dataclass
+class Deadlines:
+    """Monotonic times at which the loop's periodic jobs are next due."""
+
+    interfaces: float = 0.0
+    game: float = 0.0
+    stats: float = 0.0
+
+
 class Watcher:
     def __init__(self, cfg: Config, dry_run: bool) -> None:
         self.cfg = cfg
@@ -114,7 +124,7 @@ class Watcher:
         if change and self.dry:
             self.log("DRY " + " ".join(argv))
             return ""
-        r = subprocess.run(  # noqa: S603 - fixed tool argv built by pathswitch.winnet
+        r = subprocess.run(
             argv, capture_output=True, text=True, creationflags=NO_WINDOW, check=False
         )
         if change and r.returncode != 0:
@@ -311,6 +321,38 @@ class Watcher:
             self.status_path.write_text(json.dumps(status), encoding="utf-8")
 
     # ---- main loop ----
+    def tick(self, now: float, due: Deadlines) -> None:
+        """One pass of the loop: each job runs when its deadline in ``due`` has come."""
+        if now >= due.interfaces:
+            self.refresh_interfaces()
+            due.interfaces = now + 5
+        if now >= due.game:
+            self.check_game(now)
+            due.game = now + 1
+        if not self.game_on:
+            return
+        primary = self.paths[0].name if self.paths else None
+        with self.lock:
+            stats = {
+                p.name: self.probers[p.name].window.stats(now)
+                for p in self.paths
+                if p.name in self.probers
+            }
+        _, reason = self.selector.decide(now, stats, primary, self.tunnel_silent_s(now))
+        self.sync_route(reason)
+        if now >= due.stats:
+            self.write_stats(stats, primary)
+            due.stats = now + 60
+
+    def check_game(self, now: float) -> None:
+        """Start or end the routed session as the game's processes come and go."""
+        pids = self.game_pids()
+        active = self.games.update(pids)
+        if active and not self.game_on:
+            self.start_game(pids, now)
+        elif not active and self.game_on:
+            self.set_game(False, now)
+
     def main(self) -> None:
         self.refresh_interfaces()
         self.tunnel_prober = Prober(
@@ -326,34 +368,10 @@ class Watcher:
             f"start (dry={self.dry}, relay={self.cfg.relay}, "
             f"games={', '.join(self.cfg.game_images)})"
         )
-        next_if = next_game = next_stats = 0.0
+        due = Deadlines()
         try:
             while True:
-                now = time.monotonic()
-                if now >= next_if:
-                    self.refresh_interfaces()
-                    next_if = now + 5
-                if now >= next_game:
-                    pids = self.game_pids()
-                    active = self.games.update(pids)
-                    if active and not self.game_on:
-                        self.start_game(pids, now)
-                    elif not active and self.game_on:
-                        self.set_game(False, now)
-                    next_game = now + 1
-                if self.game_on:
-                    primary = self.paths[0].name if self.paths else None
-                    with self.lock:
-                        stats = {
-                            p.name: self.probers[p.name].window.stats(now)
-                            for p in self.paths
-                            if p.name in self.probers
-                        }
-                    _, reason = self.selector.decide(now, stats, primary, self.tunnel_silent_s(now))
-                    self.sync_route(reason)
-                    if now >= next_stats:
-                        self.write_stats(stats, primary)
-                        next_stats = now + 60
+                self.tick(time.monotonic(), due)
                 time.sleep(0.25)
         finally:
             for prober in [*self.probers.values(), self.tunnel_prober]:
@@ -364,19 +382,21 @@ class Watcher:
             self.log("stop")
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--config", type=Path, default=DEFAULT_PATH)
     ap.add_argument("--dry-run", action="store_true")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     w = Watcher(load_config(args.config), args.dry_run)
     try:
         w.main()
     except KeyboardInterrupt:
         return 0
     except Exception:
+        # Log to the file the task has (no console under SYSTEM), then let it propagate:
+        # the interpreter's own exit status and traceback still mark the run as failed.
         w.log("CRASH " + traceback.format_exc().replace("\n", " | "))
-        return 1
+        raise
     return 0
 
 

@@ -136,7 +136,7 @@ def test_clear_gain_switches_after_hold_and_dwell():
 
 def test_gain_must_hold_continuously():
     sel = Selector(P, since=-1000)
-    flapping = lambda t: live(200) if int(t) % 10 < 5 else live(60)  # noqa: E731
+    flapping = lambda t: live(200) if int(t) % 10 < 5 else live(60)
     assert run(sel, 0, 300, {"Ethernet": flapping, "Wi-Fi": live(60)}, "Ethernet") is None
 
 
