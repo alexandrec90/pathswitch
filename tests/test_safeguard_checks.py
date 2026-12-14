@@ -41,7 +41,8 @@ def test_usage_main_prints_measures(tmp_path, capsys):
 
 def test_tray_running_matches_only_the_tray_script():
     lines = (
-        r'"C:\py\pythonw.exe" "C:\Program Files\pathswitch\scripts\tray.py"' "\n"
+        r'"C:\py\pythonw.exe" "C:\Program Files\pathswitch\scripts\tray.py"'
+        "\n"
         r'"C:\py\python.exe" "C:\Program Files\pathswitch\scripts\watcher.py"'
     )
     assert tray_check.tray_running(lines) == 1

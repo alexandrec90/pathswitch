@@ -101,7 +101,9 @@ def test_source_files_lists_package_watcher_and_tray(tmp_path):
 
 
 def test_tray_task_runs_at_logon_unelevated_for_users():
-    text = deploy.tray_task_xml(r"C:\Py\pythonw.exe", r"C:\Program Files\pathswitch\scripts\tray.py")
+    text = deploy.tray_task_xml(
+        r"C:\Py\pythonw.exe", r"C:\Program Files\pathswitch\scripts\tray.py"
+    )
     utf8 = text.replace('encoding="UTF-16"', 'encoding="UTF-8"')
     doc = xml.dom.minidom.parseString(utf8)  # noqa: S318 - the XML this test just generated
 

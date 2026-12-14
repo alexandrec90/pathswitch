@@ -80,11 +80,21 @@ class GUID(ctypes.Structure):
 
 class NOTIFYICONDATAW(ctypes.Structure):
     _fields_ = [
-        ("cbSize", w.DWORD), ("hWnd", w.HWND), ("uID", w.UINT), ("uFlags", w.UINT),
-        ("uCallbackMessage", w.UINT), ("hIcon", w.HICON), ("szTip", w.WCHAR * 128),
-        ("dwState", w.DWORD), ("dwStateMask", w.DWORD), ("szInfo", w.WCHAR * 256),
-        ("uVersion", w.UINT), ("szInfoTitle", w.WCHAR * 64), ("dwInfoFlags", w.DWORD),
-        ("guidItem", GUID), ("hBalloonIcon", w.HICON),
+        ("cbSize", w.DWORD),
+        ("hWnd", w.HWND),
+        ("uID", w.UINT),
+        ("uFlags", w.UINT),
+        ("uCallbackMessage", w.UINT),
+        ("hIcon", w.HICON),
+        ("szTip", w.WCHAR * 128),
+        ("dwState", w.DWORD),
+        ("dwStateMask", w.DWORD),
+        ("szInfo", w.WCHAR * 256),
+        ("uVersion", w.UINT),
+        ("szInfoTitle", w.WCHAR * 64),
+        ("dwInfoFlags", w.DWORD),
+        ("guidItem", GUID),
+        ("hBalloonIcon", w.HICON),
     ]
 
 
@@ -96,9 +106,15 @@ WNDPROC = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)(
 
 class WNDCLASSW(ctypes.Structure):
     _fields_ = [
-        ("style", w.UINT), ("lpfnWndProc", WNDPROC), ("cbClsExtra", ctypes.c_int),
-        ("cbWndExtra", ctypes.c_int), ("hInstance", w.HINSTANCE), ("hIcon", w.HICON),
-        ("hCursor", w.HANDLE), ("hbrBackground", w.HBRUSH), ("lpszMenuName", w.LPCWSTR),
+        ("style", w.UINT),
+        ("lpfnWndProc", WNDPROC),
+        ("cbClsExtra", ctypes.c_int),
+        ("cbWndExtra", ctypes.c_int),
+        ("hInstance", w.HINSTANCE),
+        ("hIcon", w.HICON),
+        ("hCursor", w.HANDLE),
+        ("hbrBackground", w.HBRUSH),
+        ("lpszMenuName", w.LPCWSTR),
         ("lpszClassName", w.LPCWSTR),
     ]
 
@@ -113,13 +129,29 @@ class Tray:
         u.LoadIconW.argtypes = [w.HINSTANCE, ctypes.c_void_p]
         u.LoadIconW.restype = w.HICON
         u.CreateWindowExW.argtypes = [
-            w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-            ctypes.c_int, w.HWND, w.HMENU, w.HINSTANCE, w.LPVOID,
+            w.DWORD,
+            w.LPCWSTR,
+            w.LPCWSTR,
+            w.DWORD,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            w.HWND,
+            w.HMENU,
+            w.HINSTANCE,
+            w.LPVOID,
         ]
         u.CreateWindowExW.restype = w.HWND
         u.AppendMenuW.argtypes = [w.HMENU, w.UINT, ctypes.c_size_t, w.LPCWSTR]
         u.TrackPopupMenu.argtypes = [
-            w.HMENU, w.UINT, ctypes.c_int, ctypes.c_int, ctypes.c_int, w.HWND, ctypes.c_void_p,
+            w.HMENU,
+            w.UINT,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            w.HWND,
+            ctypes.c_void_p,
         ]
         u.CreatePopupMenu.restype = w.HMENU
         u.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
@@ -152,7 +184,9 @@ class Tray:
         self.nid.hIcon = self.user32.LoadIconW(None, ctypes.c_void_p(ICONS[new.kind]))
         self.nid.szTip = new.tip[:127]
         self.nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
-        self.shell32.Shell_NotifyIconW(NIM_MODIFY if self.added else NIM_ADD, ctypes.byref(self.nid))
+        self.shell32.Shell_NotifyIconW(
+            NIM_MODIFY if self.added else NIM_ADD, ctypes.byref(self.nid)
+        )
         self.added = True
 
     def notify(self, title: str, text: str, flags: int = NIIF_INFO) -> None:
@@ -192,7 +226,9 @@ class Tray:
                     else "Game routes removed within a second. Games use the normal connection.",
                 )
             else:
-                self.notify("Could not change pathswitch", f"Windows refused to write {CONTROL_PATH}.")
+                self.notify(
+                    "Could not change pathswitch", f"Windows refused to write {CONTROL_PATH}."
+                )
             self.refresh()
         elif cmd == CMD_LOG:
             with contextlib.suppress(OSError):

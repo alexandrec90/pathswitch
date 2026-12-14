@@ -236,8 +236,14 @@ def test_tunnel_silence_of_a_few_seconds_at_game_start_is_not_blocked():
     # old (the idle check's) was read as a blocked tunnel and the game left Ethernet.
     sel = Selector(P, since=0.0)
     assert (
-        run(sel, 0, 6, {"Ethernet": live(50), "Wi-Fi": live(90)}, "Ethernet",
-            tunnel_silent=lambda t: 5.0 + t)
+        run(
+            sel,
+            0,
+            6,
+            {"Ethernet": live(50), "Wi-Fi": live(90)},
+            "Ethernet",
+            tunnel_silent=lambda t: 5.0 + t,
+        )
         is None
     )
 

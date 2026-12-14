@@ -25,7 +25,9 @@ NO_WINDOW = 0x08000000
 
 def tray_running(process_lines: str) -> int:
     """From ``wmic``/CIM command lines, one per line: is the tray script among them?"""
-    return int(any("tray.py" in line and "pathswitch" in line for line in process_lines.splitlines()))
+    return int(
+        any("tray.py" in line and "pathswitch" in line for line in process_lines.splitlines())
+    )
 
 
 def status_age(status: dict, now: dt.datetime) -> float:
@@ -34,10 +36,17 @@ def status_age(status: dict, now: dt.datetime) -> float:
 
 def command_lines() -> str:
     r = subprocess.run(  # noqa: S603 - fixed argv
-        ["powershell", "-NoProfile", "-Command",
-         "Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | "
-         "ForEach-Object { $_.CommandLine }"],
-        capture_output=True, text=True, check=False, creationflags=NO_WINDOW,
+        [
+            "powershell",
+            "-NoProfile",
+            "-Command",
+            "Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | "
+            "ForEach-Object { $_.CommandLine }",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        creationflags=NO_WINDOW,
     )
     return r.stdout
 

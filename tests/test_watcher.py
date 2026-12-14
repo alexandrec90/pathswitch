@@ -304,15 +304,21 @@ def test_switch_change_is_logged(w):
 
 # ---- data budget ----
 
-SUBS = "      1500                1  {wifi}  0  Phone\n      1500                1  {eth}  0  Hotel\n"
+SUBS = (
+    "      1500                1  {wifi}  0  Phone\n      1500                1  {eth}  0  Hotel\n"
+)
 
 
 def test_account_usage_counts_backup_bytes_and_trips_the_cap(w, monkeypatch):
     out = {"text": SUBS.format(wifi=0, eth=0)}
     monkeypatch.setattr(w, "run", lambda argv, change=True: out["text"])
     w.cfg = parse_config(
-        {"relay": "203.0.113.7", "peer_public_key": "K=",
-         "games": {"Game.exe": ["198.51.100.0/24"]}, "backup_daily_mb": 1}
+        {
+            "relay": "203.0.113.7",
+            "peer_public_key": "K=",
+            "games": {"Game.exe": ["198.51.100.0/24"]},
+            "backup_daily_mb": 1,
+        }
     )
     w.account_usage()
     assert w.budget is None

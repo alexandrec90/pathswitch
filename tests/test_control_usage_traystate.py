@@ -61,7 +61,9 @@ def test_parse_subinterfaces_sums_in_and_out():
 
 
 def test_update_counts_only_backups_between_two_readings():
-    first = usage.update(usage.Ledger(), "2026-12-13", {"Wi-Fi": 100, "Ethernet": 5}, {"Wi-Fi"}, CAPS)
+    first = usage.update(
+        usage.Ledger(), "2026-12-13", {"Wi-Fi": 100, "Ethernet": 5}, {"Wi-Fi"}, CAPS
+    )
     assert first.day_bytes == 0  # first sight of a counter adds nothing
     second = usage.update(first, "2026-12-13", {"Wi-Fi": 400, "Ethernet": 9999}, {"Wi-Fi"}, CAPS)
     assert (second.day_bytes, second.month_bytes) == (300, 300)
@@ -75,21 +77,36 @@ def test_update_ignores_a_counter_that_went_backwards():
 
 
 def test_update_rolls_day_and_month():
-    led = usage.Ledger(day="2026-12-31", day_bytes=50, month="2026-12", month_bytes=900,
-                       over_cap_bytes=7, counters={"Wi-Fi": 0})
+    led = usage.Ledger(
+        day="2026-12-31",
+        day_bytes=50,
+        month="2026-12",
+        month_bytes=900,
+        over_cap_bytes=7,
+        counters={"Wi-Fi": 0},
+    )
     new_day = usage.update(led, "2027-01-01", {"Wi-Fi": 10}, {"Wi-Fi"}, CAPS)
     assert (new_day.day_bytes, new_day.month_bytes, new_day.over_cap_bytes) == (10, 10, 0)
     same_month = usage.update(
-        usage.Ledger(day="2026-12-12", day_bytes=50, month="2026-12", month_bytes=900,
-                     counters={"Wi-Fi": 0}),
-        "2026-12-13", {"Wi-Fi": 10}, {"Wi-Fi"}, CAPS,
+        usage.Ledger(
+            day="2026-12-12", day_bytes=50, month="2026-12", month_bytes=900, counters={"Wi-Fi": 0}
+        ),
+        "2026-12-13",
+        {"Wi-Fi": 10},
+        {"Wi-Fi"},
+        CAPS,
     )
     assert (same_month.day_bytes, same_month.month_bytes) == (10, 910)
 
 
 def test_bytes_after_a_cap_are_recorded_as_over_cap():
-    led = usage.Ledger(day="2026-12-13", day_bytes=100 * MB, month="2026-12",
-                       month_bytes=100 * MB, counters={"Wi-Fi": 0})
+    led = usage.Ledger(
+        day="2026-12-13",
+        day_bytes=100 * MB,
+        month="2026-12",
+        month_bytes=100 * MB,
+        counters={"Wi-Fi": 0},
+    )
     after = usage.update(led, "2026-12-13", {"Wi-Fi": 3 * MB}, {"Wi-Fi"}, CAPS)
     assert after.over_cap_bytes == 3 * MB
 
@@ -98,9 +115,9 @@ def test_exhausted_names_the_cap():
     assert usage.exhausted(usage.Ledger(day_bytes=99 * MB, month_bytes=99 * MB), CAPS) is None
     assert "daily" in usage.exhausted(usage.Ledger(day_bytes=100 * MB), CAPS)
     assert "monthly" in usage.exhausted(usage.Ledger(month_bytes=1000 * MB), CAPS)
-    assert "daily" in usage.exhausted(usage.Ledger(), usage.Caps(0, 0)) or "monthly" in usage.exhausted(
+    assert "daily" in usage.exhausted(
         usage.Ledger(), usage.Caps(0, 0)
-    )
+    ) or "monthly" in usage.exhausted(usage.Ledger(), usage.Caps(0, 0))
 
 
 def test_ledger_json_round_trip_and_garbage():
@@ -133,8 +150,16 @@ NOW = dt.datetime(2026, 12, 13, 22, 0, 0)
 
 
 def status(**kw):
-    base = {"time": "2026-12-13T21:59:58", "enabled": True, "game": False, "active": None,
-            "primary": "Ethernet", "budget": None, "backup_mb_today": 1.5, "cap_mb_today": 500}
+    base = {
+        "time": "2026-12-13T21:59:58",
+        "enabled": True,
+        "game": False,
+        "active": None,
+        "primary": "Ethernet",
+        "budget": None,
+        "backup_mb_today": 1.5,
+        "cap_mb_today": 500,
+    }
     return {**base, **kw}
 
 

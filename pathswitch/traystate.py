@@ -39,9 +39,13 @@ def view(status: dict | None, switch_on: bool, now: dt.datetime) -> View:
         return View(PROBLEM, "pathswitch: watcher not responding (Turn off, or restart the PC)")
     primary = status.get("primary")
     active = status.get("active")
-    today = f"backup data today {status.get('backup_mb_today', 0)}/{status.get('cap_mb_today', '?')} MB"
+    today = (
+        f"backup data today {status.get('backup_mb_today', 0)}/{status.get('cap_mb_today', '?')} MB"
+    )
     if status.get("budget"):
-        return View(LIMIT, f"pathswitch: {status['budget']}; game stays on {primary}", active, primary)
+        return View(
+            LIMIT, f"pathswitch: {status['budget']}; game stays on {primary}", active, primary
+        )
     if status.get("game") and active and active != primary:
         return View(BACKUP, f"pathswitch: game on {active} (backup); {today}", active, primary)
     game = "game protected" if status.get("game") else "no game running"
@@ -54,24 +58,36 @@ def notices(before: View | None, after: View) -> list[tuple[str, str]]:
         return []
     out: list[tuple[str, str]] = []
     if after.kind == BACKUP and (before.kind != BACKUP or before.active != after.active):
-        out.append((f"Game moved to {after.active}",
-                    f"{after.primary} was down or much worse. Only the game uses {after.active}."))
+        out.append(
+            (
+                f"Game moved to {after.active}",
+                f"{after.primary} was down or much worse. Only the game uses {after.active}.",
+            )
+        )
     elif before.kind == BACKUP and after.kind == OK:
         out.append((f"Game back on {after.primary}", "Backup network no longer in use."))
     if after.kind == LIMIT and before.kind != LIMIT:
         out.append(("Backup data cap reached", after.tip.removeprefix("pathswitch: ")))
     if after.kind == PROBLEM and before.kind != PROBLEM:
-        out.append(("pathswitch is not responding",
-                    "Right-click the icon and Turn off. Restarting the PC also clears its routes."))
+        out.append(
+            (
+                "pathswitch is not responding",
+                "Right-click the icon and Turn off. Restarting the PC also clears its routes.",
+            )
+        )
     if (
         after.kind in (OK, BACKUP, LIMIT)
         and before.primary is not None
         and after.primary is not None
         and after.primary != before.primary
     ):
-        out.append((f"All traffic now on {after.primary}",
-                    f"Windows moved off {before.primary}. If {after.primary} is your phone, "
-                    "everything is using mobile data."))
+        out.append(
+            (
+                f"All traffic now on {after.primary}",
+                f"Windows moved off {before.primary}. If {after.primary} is your phone, "
+                "everything is using mobile data.",
+            )
+        )
     return out
 
 
