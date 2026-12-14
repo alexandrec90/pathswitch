@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime as dt
+import functools
 import subprocess
 import sys
 import threading
@@ -240,7 +241,7 @@ class Watcher:
                     self.cfg.relay,
                     PathWindow(self.policy.window_s),
                     self.lock,
-                    lambda n=name: self._path_interval(n),
+                    functools.partial(self._path_interval, name),
                 )
         self.guard.account(
             self.run(["netsh", "interface", "ipv4", "show", "subinterfaces"], change=False)
@@ -336,45 +337,6 @@ class Watcher:
         self.run(winnet.wg_rebind_cmd(self.cfg.wg_exe, self.cfg.tunnel))
         self.override = want
 
-    def startup(self, now: float) -> None:
-        """Adopt a routed session left by a previous watcher, else clear its leftovers."""
-        routes = winnet.parse_netsh_routes(
-            self.run(["netsh", "interface", "ipv4", "show", "route"], change=False)
-        )
-        pids = self.game_pids()
-        tunnel_idx = self.ifaces.get(self.cfg.tunnel, (None, False))[0]
-        game_route = winnet.find_route(routes, self.cfg.game_prefixes[0], tunnel_idx)
-        if pids and tunnel_idx is not None and game_route is not None:
-            self.games.adopt(pids)
-            self.game_on = True
-            self.session = launchmode.RELAY
-            self.selector = Selector(self.policy, since=now)
-            relay_route = winnet.find_route(routes, f"{self.cfg.relay}/32")
-            name = relay_route and winnet.name_for_index(self.ifaces, relay_route.if_index)
-            if relay_route is not None and name:
-                self.override = (name, relay_route.target)
-                self.selector.current = name
-            self.log(
-                f"adopted running routed game session (pid {sorted(pids)}, "
-                f"path {self.selector.current or 'primary'})"
-            )
-            return
-        self.cleanup_leftovers()
-        self.games.update(pids)
-        if self.games.preexisting:
-            self.log(
-                f"game already running (pid {sorted(self.games.preexisting)}): left alone; "
-                "routing applies from the next launch"
-            )
-
-    def cleanup_leftovers(self) -> None:
-        # A crashed earlier run may have left routes behind; remove them quietly.
-        if self.dry:
-            return
-        self.run(["route", "delete", self.cfg.relay], change=False)
-        for argv in game_route_cmds(self.cfg, on=False):
-            self.run(argv, change=False)
-
     def primary_samples(self) -> list[launchmode.Sample]:
         """The main network's last half hour of probes, for launchmode."""
         prober = self.probers.get(self.paths[0].name) if self.paths else None
@@ -462,7 +424,7 @@ class Watcher:
             self._tunnel_interval,
             Pinger,
         )
-        self.startup(time.monotonic())
+        startup(self, time.monotonic())
         self.log(
             f"start (dry={self.dry}, relay={self.cfg.relay}, "
             f"games={', '.join(self.cfg.game_images)})"
@@ -479,6 +441,48 @@ class Watcher:
             if self.game_on:
                 self.set_game(False, time.monotonic())
             self.log("stop")
+
+
+# ---- recovery from an earlier run: its own job, kept out of the running Watcher ----
+def startup(w: Watcher, now: float) -> None:
+    """Adopt a routed session left by a previous watcher, else clear its leftovers."""
+    routes = winnet.parse_netsh_routes(
+        w.run(["netsh", "interface", "ipv4", "show", "route"], change=False)
+    )
+    pids = w.game_pids()
+    tunnel_idx = w.ifaces.get(w.cfg.tunnel, (None, False))[0]
+    game_route = winnet.find_route(routes, w.cfg.game_prefixes[0], tunnel_idx)
+    if pids and tunnel_idx is not None and game_route is not None:
+        w.games.adopt(pids)
+        w.game_on = True
+        w.session = launchmode.RELAY
+        w.selector = Selector(w.policy, since=now)
+        relay_route = winnet.find_route(routes, f"{w.cfg.relay}/32")
+        name = relay_route and winnet.name_for_index(w.ifaces, relay_route.if_index)
+        if relay_route is not None and name:
+            w.override = (name, relay_route.target)
+            w.selector.current = name
+        w.log(
+            f"adopted running routed game session (pid {sorted(pids)}, "
+            f"path {w.selector.current or 'primary'})"
+        )
+        return
+    cleanup_leftovers(w)
+    w.games.update(pids)
+    if w.games.preexisting:
+        w.log(
+            f"game already running (pid {sorted(w.games.preexisting)}): left alone; "
+            "routing applies from the next launch"
+        )
+
+
+def cleanup_leftovers(w: Watcher) -> None:
+    """Remove routes a crashed earlier run may have left behind, quietly."""
+    if w.dry:
+        return
+    w.run(["route", "delete", w.cfg.relay], change=False)
+    for argv in game_route_cmds(w.cfg, on=False):
+        w.run(argv, change=False)
 
 
 def main(argv: list[str] | None = None) -> int:
