@@ -78,14 +78,7 @@ def notices(before: View | None, after: View) -> list[tuple[str, str]]:
         )
     elif before.kind == BACKUP and after.kind == OK:
         out.append((f"Game back on {after.primary}", "Backup network no longer in use."))
-    if after.session == "direct" and before.session != "direct":
-        out.append(
-            (
-                "Game started direct",
-                f"{after.primary} has been steady for 30 min: fastest route, "
-                "no failover this session.",
-            )
-        )
+    out += _session_notices(before, after)
     if after.kind == LIMIT and before.kind != LIMIT:
         out.append(("Backup data cap reached", after.tip.removeprefix("pathswitch: ")))
     if after.kind == PROBLEM and before.kind != PROBLEM:
@@ -109,6 +102,18 @@ def notices(before: View | None, after: View) -> list[tuple[str, str]]:
             )
         )
     return out
+
+
+def _session_notices(before: View, after: View) -> list[tuple[str, str]]:
+    """A game started direct: fastest, but unprotected, so the owner is told."""
+    if after.session != "direct" or before.session == "direct":
+        return []
+    return [
+        (
+            "Game started direct",
+            f"{after.primary} has been steady for 30 min: fastest route, no failover this session.",
+        )
+    ]
 
 
 def toggle_label(switch_on: bool) -> str:
