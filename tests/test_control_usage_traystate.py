@@ -190,10 +190,18 @@ def test_tips_fit_the_tray():
         assert len(traystate.view(s, True, NOW).tip) > 0
 
 
+def titles(before, after):
+    return [t for t, _ in traystate.notices(before, after)]
+
+
+def test_view_carries_active_and_primary():
+    v = traystate.view(status(game=True, active="Wi-Fi"), True, NOW)
+    assert v == traystate.View(traystate.BACKUP, v.tip, "Wi-Fi", "Ethernet")
+
+
 def test_notices_on_moves_caps_problems_and_primary_change():
     ok = traystate.view(status(game=True, active="Ethernet"), True, NOW)
     backup = traystate.view(status(game=True, active="Wi-Fi"), True, NOW)
-    titles = lambda a, b: [t for t, _ in traystate.notices(a, b)]  # noqa: E731
     assert titles(ok, backup) == ["Game moved to Wi-Fi"]
     assert titles(backup, ok) == ["Game back on Ethernet"]
     assert titles(backup, backup) == []

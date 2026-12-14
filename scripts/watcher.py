@@ -127,6 +127,71 @@ def load_ledger(path: Path) -> usage.Ledger:
         return usage.Ledger()
 
 
+def append_stats(path: Path, stats: dict[str, PathStats], active: str | None,
+                 primary: str | None) -> None:
+    """One CSV row per network for the minute: what each measured, which carried the game."""
+    new = not path.exists()
+    stamp = now_iso()
+    with path.open("a", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        if new:
+            w.writerow(["time", "path", "active", "primary", "n", "loss", "p50", "p90"])
+        for name, s in stats.items():
+            w.writerow([stamp, name, int(name == active), int(name == primary), s.samples,
+                        f"{s.loss:.3f}", s.p50 or "", s.p90 or ""])
+
+
+class Guard:
+    """The owner's two safeguards: the off switch and the backup data budget."""
+
+    def __init__(self, caps: usage.Caps, log: Callable[[str], None], dry: bool) -> None:
+        self.caps = caps
+        self.log = log
+        self.dry = dry
+        self.control_path = CONTROL_PATH
+        self.usage_path = STATE_DIR / "usage.json"
+        self.enabled = True
+        self.ledger = load_ledger(self.usage_path)
+        self.budget: str | None = usage.exhausted(self.ledger, caps)
+
+    def read_switch(self) -> bool:
+        """The off switch (control.py), logged when it changes."""
+        enabled = read_enabled(self.control_path, self.enabled)
+        if enabled != self.enabled:
+            self.log(
+                "SWITCH: turned on by the owner"
+                if enabled
+                else "SWITCH: turned OFF by the owner: game routes removed, nothing routed"
+            )
+            self.enabled = enabled
+        return enabled
+
+    def account(self, subinterfaces: str, backups: set[str]) -> None:
+        """Count what the backup networks carried since the last reading (usage.py), from
+        ``netsh interface ipv4 show subinterfaces``."""
+        totals = usage.parse_subinterfaces(subinterfaces)
+        self.ledger = usage.update(
+            self.ledger, dt.date.today().isoformat(), totals, backups, self.caps
+        )
+        budget = usage.exhausted(self.ledger, self.caps)
+        if budget != self.budget:
+            self.log(f"BUDGET: {budget}: backup networks off" if budget else "BUDGET: within caps")
+            self.budget = budget
+        if not self.dry:
+            save_json(self.usage_path, {"updated": now_iso(), **self.ledger.to_json()})
+
+    def summary(self) -> dict:
+        """The safeguards' part of status.json."""
+        return {
+            "enabled": self.enabled,
+            "budget": self.budget,
+            "backup_mb_today": round(self.ledger.day_bytes / usage.MB, 1),
+            "backup_mb_month": round(self.ledger.month_bytes / usage.MB, 1),
+            "cap_mb_today": self.caps.daily_bytes // usage.MB,
+            "cap_mb_month": self.caps.monthly_bytes // usage.MB,
+        }
+
+
 @dataclass
 class Deadlines:
     """Monotonic times at which the loop's periodic jobs are next due."""
@@ -155,12 +220,8 @@ class Watcher:
         log_dir.mkdir(parents=True, exist_ok=True)
         self.log_path = log_dir / "pathswitch.log"
         self.status_path = STATE_DIR / "status.json"
-        self.control_path = CONTROL_PATH
-        self.usage_path = STATE_DIR / "usage.json"
-        self.enabled = True
         self.last_stats: dict[str, PathStats] = {}
-        self.ledger = load_ledger(self.usage_path)
-        self.budget: str | None = usage.exhausted(self.ledger, cfg.caps)
+        self.guard = Guard(cfg.caps, self.log, dry_run)
 
     # ---- plumbing ----
     def log(self, msg: str) -> None:
@@ -186,7 +247,7 @@ class Watcher:
         if not self.game_on:
             return 0.0
         primary = self.paths[0].name if self.paths else None
-        if name is not None and name != primary and self.budget is not None:
+        if name is not None and name != primary and self.guard.budget is not None:
             return 0.0
         return PROBE_INTERVAL_S
 
@@ -227,35 +288,10 @@ class Watcher:
                     self.lock,
                     lambda n=name: self._path_interval(n),
                 )
-        self.account_usage()
-
-    def account_usage(self) -> None:
-        """Count what the backup networks carried since the last reading (usage.py)."""
-        totals = usage.parse_subinterfaces(
-            self.run(["netsh", "interface", "ipv4", "show", "subinterfaces"], change=False)
+        self.guard.account(
+            self.run(["netsh", "interface", "ipv4", "show", "subinterfaces"], change=False),
+            {p.name for p in paths[1:]},
         )
-        backups = {p.name for p in self.paths[1:]}
-        self.ledger = usage.update(
-            self.ledger, dt.date.today().isoformat(), totals, backups, self.cfg.caps
-        )
-        budget = usage.exhausted(self.ledger, self.cfg.caps)
-        if budget != self.budget:
-            self.log(f"BUDGET: {budget}: backup networks off" if budget else "BUDGET: within caps")
-            self.budget = budget
-        if not self.dry:
-            save_json(self.usage_path, {"updated": now_iso(), **self.ledger.to_json()})
-
-    def read_switch(self) -> bool:
-        """The owner's off switch (control.py), logged when it changes."""
-        enabled = read_enabled(self.control_path, self.enabled)
-        if enabled != self.enabled:
-            self.log(
-                "SWITCH: turned on by the owner"
-                if enabled
-                else "SWITCH: turned OFF by the owner: game routes removed, nothing routed"
-            )
-            self.enabled = enabled
-        return enabled
 
     def game_pids(self) -> set[int]:
         out = self.run(["tasklist", "/FO", "CSV", "/NH"], change=False)
@@ -372,58 +408,29 @@ class Watcher:
         )
 
     def write_stats(self, stats: dict[str, PathStats], primary: str | None) -> None:
-        day = dt.date.today().isoformat()
-        path = Path(self.cfg.log_dir) / f"pathswitch-{day}.csv"
-        new = not path.exists()
-        stamp = dt.datetime.now().isoformat(timespec="seconds")
-        active = self.selector.active(primary)
-        with path.open("a", newline="", encoding="utf-8") as f:
-            w = csv.writer(f)
-            if new:
-                w.writerow(["time", "path", "active", "primary", "n", "loss", "p50", "p90"])
-            for name, s in stats.items():
-                w.writerow(
-                    [
-                        stamp,
-                        name,
-                        int(name == active),
-                        int(name == primary),
-                        s.samples,
-                        f"{s.loss:.3f}",
-                        s.p50 or "",
-                        s.p90 or "",
-                    ]
-                )
-        self.last_stats = stats
+        path = Path(self.cfg.log_dir) / f"pathswitch-{dt.date.today().isoformat()}.csv"
+        append_stats(path, stats, self.selector.active(primary), primary)
 
     def status_doc(self) -> dict:
         """What the tray shows: written every few seconds, game or not."""
         primary = self.paths[0].name if self.paths else None
         return {
             "time": now_iso(),
-            "enabled": self.enabled,
             "game": self.game_on,
             "active": self.selector.active(primary) if self.game_on else None,
             "primary": primary,
             "backups": [p.name for p in self.paths[1:]],
-            "budget": self.budget,
-            "backup_mb_today": round(self.ledger.day_bytes / usage.MB, 1),
-            "backup_mb_month": round(self.ledger.month_bytes / usage.MB, 1),
-            "cap_mb_today": self.cfg.backup_daily_mb,
-            "cap_mb_month": self.cfg.backup_monthly_mb,
             "paths": {k: v.__dict__ for k, v in self.last_stats.items()} if self.game_on else {},
+            **self.guard.summary(),
         }
-
-    def write_status(self) -> None:
-        if not self.dry:
-            save_json(self.status_path, self.status_doc())
 
     # ---- main loop ----
     def tick(self, now: float, due: Deadlines) -> None:
         """One pass of the loop: each job runs when its deadline in ``due`` has come."""
         if now >= due.interfaces:
             self.refresh_interfaces()
-            self.write_status()
+            if not self.dry:
+                save_json(self.status_path, self.status_doc())
             due.interfaces = now + 5
         if now >= due.game:
             self.check_game(now)
@@ -435,7 +442,7 @@ class Watcher:
             stats = {
                 p.name: self.probers[p.name].window.stats(now)
                 for p in self.paths
-                if p.name in self.probers and (p.name == primary or self.budget is None)
+                if p.name in self.probers and (p.name == primary or self.guard.budget is None)
             }
         self.last_stats = stats
         _, reason = self.selector.decide(now, stats, primary, self.tunnel_silent_s(now))
@@ -449,7 +456,7 @@ class Watcher:
         the off switch: while off, nothing is routed, and a game started meanwhile stays
         direct for its whole session."""
         pids = self.game_pids()
-        if not self.read_switch():
+        if not self.guard.read_switch():
             if self.game_on:
                 self.set_game(False, now)
             self.games.update(pids)

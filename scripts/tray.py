@@ -236,7 +236,7 @@ class Tray:
         elif cmd == CMD_QUIT:
             self.user32.DestroyWindow(self.hwnd)
 
-    def _wndproc(self, hwnd, msg, wparam, lparam):  # noqa: ANN001 - Win32 callback signature
+    def _wndproc(self, hwnd: int, msg: int, wparam: int, lparam: int) -> int:
         if msg == CALLBACK and lparam in (WM_RBUTTONUP, WM_LBUTTONUP):
             self.menu()
             return 0

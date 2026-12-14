@@ -21,8 +21,10 @@ def w(tmp_path, monkeypatch):
         }
     )
     obj = watcher.Watcher(cfg, dry_run=True)
-    obj.control_path = tmp_path / "control.json"
-    obj.usage_path = tmp_path / "usage.json"
+    obj.guard.control_path = tmp_path / "control.json"
+    obj.guard.usage_path = tmp_path / "usage.json"
+    obj.guard.ledger = watcher.usage.Ledger()  # never this machine's real ledger
+    obj.guard.budget = None
     obj.status_path = tmp_path / "status.json"
     obj.calls = []
     monkeypatch.setattr(obj, "run", lambda argv, change=True: obj.calls.append(argv) or "")
@@ -270,11 +272,11 @@ def test_switching_off_mid_game_removes_routes(w, monkeypatch):
     w.tunnel.add(99.0, 50.0)
     w.check_game(100.0)
     assert w.game_on is True
-    w.control_path.write_text('{"enabled": false}', encoding="utf-8")
+    w.guard.control_path.write_text('{"enabled": false}', encoding="utf-8")
     w.calls.clear()
     w.check_game(101.0)
     assert w.game_on is False
-    assert w.enabled is False
+    assert w.guard.enabled is False
     assert winnet.delete_route_cmd("198.51.100.0/24", "pathswitch") in w.calls
 
 
@@ -283,10 +285,10 @@ def test_game_started_while_off_stays_direct_after_turning_on(w, monkeypatch):
     monkeypatch.setattr(w, "game_pids", lambda: set(pids))
     w.tunnel.add(99.0, 50.0)
     w.check_game(100.0)  # startup sight: nothing running
-    w.control_path.write_text('{"enabled": false}', encoding="utf-8")
+    w.guard.control_path.write_text('{"enabled": false}', encoding="utf-8")
     pids.add(42)
     w.check_game(101.0)
-    w.control_path.write_text('{"enabled": true}', encoding="utf-8")
+    w.guard.control_path.write_text('{"enabled": true}', encoding="utf-8")
     w.check_game(102.0)
     assert w.game_on is False  # rerouting a connected game would drop it
     pids.clear()
@@ -297,8 +299,8 @@ def test_game_started_while_off_stays_direct_after_turning_on(w, monkeypatch):
 
 
 def test_switch_change_is_logged(w):
-    w.control_path.write_text('{"enabled": false}', encoding="utf-8")
-    assert w.read_switch() is False
+    w.guard.control_path.write_text('{"enabled": false}', encoding="utf-8")
+    assert w.guard.read_switch() is False
     assert "turned OFF" in w.log_path.read_text(encoding="utf-8")
 
 
@@ -309,30 +311,51 @@ SUBS = (
 )
 
 
-def test_account_usage_counts_backup_bytes_and_trips_the_cap(w, monkeypatch):
-    out = {"text": SUBS.format(wifi=0, eth=0)}
-    monkeypatch.setattr(w, "run", lambda argv, change=True: out["text"])
-    w.cfg = parse_config(
-        {
-            "relay": "203.0.113.7",
-            "peer_public_key": "K=",
-            "games": {"Game.exe": ["198.51.100.0/24"]},
-            "backup_daily_mb": 1,
-        }
-    )
-    w.account_usage()
-    assert w.budget is None
-    out["text"] = SUBS.format(wifi=2 * 1024 * 1024, eth=999999999)
-    w.account_usage()
-    assert w.ledger.day_bytes == 2 * 1024 * 1024  # the primary's traffic is not counted
-    assert "daily" in w.budget
-    assert "BUDGET" in w.log_path.read_text(encoding="utf-8")
+def test_guard_counts_backup_bytes_and_trips_the_cap(tmp_path):
+    lines = []
+    guard = watcher.Guard(watcher.usage.Caps(1024 * 1024, 10 * 1024 * 1024), lines.append, dry=False)
+    guard.usage_path = tmp_path / "usage.json"
+    guard.ledger = watcher.usage.Ledger()
+    guard.budget = None
+    guard.account(SUBS.format(wifi=0, eth=0), {"Phone"})
+    assert guard.budget is None
+    guard.account(SUBS.format(wifi=2 * 1024 * 1024, eth=999999999), {"Phone"})
+    assert guard.ledger.day_bytes == 2 * 1024 * 1024  # the primary's traffic is not counted
+    assert "daily" in guard.budget
+    assert any("BUDGET" in line for line in lines)
+    assert '"updated"' in guard.usage_path.read_text(encoding="utf-8")
+    assert guard.summary()["cap_mb_today"] == 1
+
+
+def test_refresh_interfaces_accounts_only_backups(w, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(w.guard, "account", lambda text, backups: seen.update(b=backups))
+    monkeypatch.setattr(watcher.winnet, "usable_paths", lambda *a, **k: list(w.paths))
+    w.refresh_interfaces()
+    assert seen["b"] == {"Phone"}
+    for p in w.probers.values():
+        p.stop.set()
+
+
+def test_append_stats_writes_a_header_once(tmp_path):
+    path = tmp_path / "s.csv"
+    s = watcher.PathStats(samples=10, loss=0.0, p50=40.0, p90=50.0, last_ok=1.0)
+    watcher.append_stats(path, {"Hotel": s}, "Hotel", "Hotel")
+    watcher.append_stats(path, {"Hotel": s}, "Hotel", "Hotel")
+    rows = path.read_text(encoding="utf-8").splitlines()
+    assert rows[0].startswith("time,path")
+    assert len(rows) == 3
+    assert rows[1].endswith(",Hotel,1,1,10,0.000,40.0,50.0")
+
+
+def test_now_iso_has_seconds_only():
+    assert len(watcher.now_iso()) == 19
 
 
 def test_backups_are_not_probed_or_used_over_budget(w):
     w.game_on = True
     assert w._path_interval("Phone") == watcher.PROBE_INTERVAL_S
-    w.budget = "daily backup data cap reached (500 MB)"
+    w.guard.budget = "daily backup data cap reached (500 MB)"
     assert w._path_interval("Phone") == 0.0
     assert w._path_interval("Hotel") == watcher.PROBE_INTERVAL_S
     w.game_on = False
@@ -346,14 +369,14 @@ def test_over_budget_the_game_returns_to_the_primary(w, monkeypatch):
     w.game_on = True
     w.selector.current = "Phone"
     w.override = ("Phone", "192.168.42.129")
-    w.budget = "monthly backup data cap reached (3000 MB)"
+    w.guard.budget = "monthly backup data cap reached (3000 MB)"
     w.tick(10.0, watcher.Deadlines())
     assert w.selector.current is None
     assert winnet.delete_route_cmd("203.0.113.7/32", "Phone", "192.168.42.129") in w.calls
 
 
 def test_status_doc_reports_switch_budget_and_paths(w):
-    w.budget = None
+    w.guard.budget = None
     doc = w.status_doc()
     assert doc["enabled"] is True
     assert doc["primary"] == "Hotel"
