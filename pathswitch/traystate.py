@@ -1,0 +1,79 @@
+"""What the tray icon shows, decided from the watcher's status.json. Pure logic.
+
+The tray (scripts/tray.py) reads status.json every two seconds and asks ``view`` what to
+draw, and ``notices`` what changed enough to pop a notification. Nothing happens
+silently that costs mobile data: moving the game to a backup network, reaching a data
+cap, and Windows itself putting all traffic on another network each raise one.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from dataclasses import dataclass
+
+STALE_S = 30.0  # the watcher writes every 5 s; three times that and more is not answering
+
+OK, BACKUP, LIMIT, OFF, PROBLEM = "ok", "backup", "limit", "off", "problem"
+
+
+@dataclass(frozen=True)
+class View:
+    kind: str
+    tip: str
+    active: str | None = None
+    primary: str | None = None
+
+
+def _age(status: dict, now: dt.datetime) -> float:
+    try:
+        return (now - dt.datetime.fromisoformat(status["time"])).total_seconds()
+    except (KeyError, TypeError, ValueError):
+        return float("inf")
+
+
+def view(status: dict | None, switch_on: bool, now: dt.datetime) -> View:
+    """The icon's state. ``switch_on`` is the off switch as the tray last wrote or read it."""
+    if not switch_on:
+        return View(OFF, "pathswitch is OFF: games use the normal connection")
+    if status is None or _age(status, now) > STALE_S:
+        return View(PROBLEM, "pathswitch: watcher not responding (Turn off, or restart the PC)")
+    primary = status.get("primary")
+    active = status.get("active")
+    today = f"backup data today {status.get('backup_mb_today', 0)}/{status.get('cap_mb_today', '?')} MB"
+    if status.get("budget"):
+        return View(LIMIT, f"pathswitch: {status['budget']}; game stays on {primary}", active, primary)
+    if status.get("game") and active and active != primary:
+        return View(BACKUP, f"pathswitch: game on {active} (backup); {today}", active, primary)
+    game = "game protected" if status.get("game") else "no game running"
+    return View(OK, f"pathswitch on: {primary or 'no network'}, {game}; {today}", active, primary)
+
+
+def notices(before: View | None, after: View) -> list[tuple[str, str]]:
+    """(title, text) notifications for what changed between two views."""
+    if before is None:
+        return []
+    out: list[tuple[str, str]] = []
+    if after.kind == BACKUP and (before.kind != BACKUP or before.active != after.active):
+        out.append((f"Game moved to {after.active}",
+                    f"{after.primary} was down or much worse. Only the game uses {after.active}."))
+    elif before.kind == BACKUP and after.kind == OK:
+        out.append((f"Game back on {after.primary}", "Backup network no longer in use."))
+    if after.kind == LIMIT and before.kind != LIMIT:
+        out.append(("Backup data cap reached", after.tip.removeprefix("pathswitch: ")))
+    if after.kind == PROBLEM and before.kind != PROBLEM:
+        out.append(("pathswitch is not responding",
+                    "Right-click the icon and Turn off. Restarting the PC also clears its routes."))
+    if (
+        after.kind in (OK, BACKUP, LIMIT)
+        and before.primary is not None
+        and after.primary is not None
+        and after.primary != before.primary
+    ):
+        out.append((f"All traffic now on {after.primary}",
+                    f"Windows moved off {before.primary}. If {after.primary} is your phone, "
+                    "everything is using mobile data."))
+    return out
+
+
+def toggle_label(switch_on: bool) -> str:
+    return "Turn pathswitch OFF" if switch_on else "Turn pathswitch ON"

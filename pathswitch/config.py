@@ -10,7 +10,8 @@ machine, not to the code, so they live in C:\\ProgramData\\pathswitch\\config.js
     }
 
 ``games`` maps each game's process image to the IPv4 ranges of its servers. Only those
-ranges ever enter the tunnel. Stdlib only (see pathquality.py).
+ranges ever enter the tunnel. ``backup_daily_mb`` and ``backup_monthly_mb`` cap what backup
+networks may carry (0 never uses a backup). Stdlib only (see pathquality.py).
 """
 
 from __future__ import annotations
@@ -19,6 +20,8 @@ import ipaddress
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from pathswitch.usage import MB, Caps
 
 DEFAULT_PATH = Path(r"C:\ProgramData\pathswitch\config.json")
 STATE_DIR = DEFAULT_PATH.parent
@@ -35,6 +38,14 @@ class Config:
     tunnel_peer_ip: str = "10.66.0.1"
     wg_exe: str = r"C:\Program Files\WireGuard\wg.exe"
     log_dir: str = r"C:\ProgramData\netlog"
+    # Data budget for backup networks (pathswitch/usage.py). D2R uses roughly 50-100 MB an
+    # hour, so a day's cap is a few hours on the hotspot.
+    backup_daily_mb: int = 500
+    backup_monthly_mb: int = 3000
+
+    @property
+    def caps(self) -> Caps:
+        return Caps(self.backup_daily_mb * MB, self.backup_monthly_mb * MB)
 
     @property
     def game_images(self) -> tuple[str, ...]:
@@ -88,6 +99,10 @@ def parse_config(data: object) -> Config:
         addr = ipaddress.ip_address(kwargs.get(key, getattr(Config, key)))
         if addr not in subnet:
             raise ValueError(f"{key} {addr} is outside tunnel_subnet {subnet}")
+    for key in ("backup_daily_mb", "backup_monthly_mb"):
+        value = kwargs.get(key, getattr(Config, key))
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise ValueError(f"{key} must be a whole number of MB, 0 or more: {value!r}")
     return Config(**kwargs)
 
 

@@ -21,6 +21,9 @@ def w(tmp_path, monkeypatch):
         }
     )
     obj = watcher.Watcher(cfg, dry_run=True)
+    obj.control_path = tmp_path / "control.json"
+    obj.usage_path = tmp_path / "usage.json"
+    obj.status_path = tmp_path / "status.json"
     obj.calls = []
     monkeypatch.setattr(obj, "run", lambda argv, change=True: obj.calls.append(argv) or "")
     obj.paths = [
@@ -256,3 +259,113 @@ def test_faster_interval_takes_effect_without_waiting_out_the_slow_one():
 
 def test_prober_rereads_its_interval_often():
     assert watcher.WAKE_S <= 0.1
+
+
+# ---- off switch ----
+
+
+def test_switching_off_mid_game_removes_routes(w, monkeypatch):
+    monkeypatch.setattr(w, "game_pids", lambda: {42})
+    w.games.update(set())
+    w.tunnel.add(99.0, 50.0)
+    w.check_game(100.0)
+    assert w.game_on is True
+    w.control_path.write_text('{"enabled": false}', encoding="utf-8")
+    w.calls.clear()
+    w.check_game(101.0)
+    assert w.game_on is False
+    assert w.enabled is False
+    assert winnet.delete_route_cmd("198.51.100.0/24", "pathswitch") in w.calls
+
+
+def test_game_started_while_off_stays_direct_after_turning_on(w, monkeypatch):
+    pids = set()
+    monkeypatch.setattr(w, "game_pids", lambda: set(pids))
+    w.tunnel.add(99.0, 50.0)
+    w.check_game(100.0)  # startup sight: nothing running
+    w.control_path.write_text('{"enabled": false}', encoding="utf-8")
+    pids.add(42)
+    w.check_game(101.0)
+    w.control_path.write_text('{"enabled": true}', encoding="utf-8")
+    w.check_game(102.0)
+    assert w.game_on is False  # rerouting a connected game would drop it
+    pids.clear()
+    w.check_game(103.0)
+    pids.add(43)
+    w.check_game(104.0)
+    assert w.game_on is True
+
+
+def test_switch_change_is_logged(w):
+    w.control_path.write_text('{"enabled": false}', encoding="utf-8")
+    assert w.read_switch() is False
+    assert "turned OFF" in w.log_path.read_text(encoding="utf-8")
+
+
+# ---- data budget ----
+
+SUBS = "      1500                1  {wifi}  0  Phone\n      1500                1  {eth}  0  Hotel\n"
+
+
+def test_account_usage_counts_backup_bytes_and_trips_the_cap(w, monkeypatch):
+    out = {"text": SUBS.format(wifi=0, eth=0)}
+    monkeypatch.setattr(w, "run", lambda argv, change=True: out["text"])
+    w.cfg = parse_config(
+        {"relay": "203.0.113.7", "peer_public_key": "K=",
+         "games": {"Game.exe": ["198.51.100.0/24"]}, "backup_daily_mb": 1}
+    )
+    w.account_usage()
+    assert w.budget is None
+    out["text"] = SUBS.format(wifi=2 * 1024 * 1024, eth=999999999)
+    w.account_usage()
+    assert w.ledger.day_bytes == 2 * 1024 * 1024  # the primary's traffic is not counted
+    assert "daily" in w.budget
+    assert "BUDGET" in w.log_path.read_text(encoding="utf-8")
+
+
+def test_backups_are_not_probed_or_used_over_budget(w):
+    w.game_on = True
+    assert w._path_interval("Phone") == watcher.PROBE_INTERVAL_S
+    w.budget = "daily backup data cap reached (500 MB)"
+    assert w._path_interval("Phone") == 0.0
+    assert w._path_interval("Hotel") == watcher.PROBE_INTERVAL_S
+    w.game_on = False
+    assert w._path_interval("Hotel") == 0.0
+
+
+def test_over_budget_the_game_returns_to_the_primary(w, monkeypatch):
+    monkeypatch.setattr(w, "refresh_interfaces", lambda: None)
+    monkeypatch.setattr(w, "check_game", lambda now: None)
+    monkeypatch.setattr(w, "write_stats", lambda *a: None)
+    w.game_on = True
+    w.selector.current = "Phone"
+    w.override = ("Phone", "192.168.42.129")
+    w.budget = "monthly backup data cap reached (3000 MB)"
+    w.tick(10.0, watcher.Deadlines())
+    assert w.selector.current is None
+    assert winnet.delete_route_cmd("203.0.113.7/32", "Phone", "192.168.42.129") in w.calls
+
+
+def test_status_doc_reports_switch_budget_and_paths(w):
+    w.budget = None
+    doc = w.status_doc()
+    assert doc["enabled"] is True
+    assert doc["primary"] == "Hotel"
+    assert doc["backups"] == ["Phone"]
+    assert doc["cap_mb_today"] == 500
+    assert doc["active"] is None  # no game
+
+
+def test_save_json_replaces_atomically(tmp_path):
+    p = tmp_path / "sub" / "x.json"
+    watcher.save_json(p, {"a": 1})
+    watcher.save_json(p, {"a": 2})
+    assert p.read_text(encoding="utf-8") == '{"a": 2}'
+    assert not (tmp_path / "sub" / "x.json.tmp").exists()
+
+
+def test_load_ledger_tolerates_missing_and_garbled(tmp_path):
+    assert watcher.load_ledger(tmp_path / "none.json") == watcher.usage.Ledger()
+    bad = tmp_path / "u.json"
+    bad.write_text("{", encoding="utf-8")
+    assert watcher.load_ledger(bad) == watcher.usage.Ledger()

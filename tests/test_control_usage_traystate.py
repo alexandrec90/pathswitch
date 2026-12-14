@@ -1,0 +1,186 @@
+import datetime as dt
+
+import pytest
+
+from pathswitch import traystate, usage
+from pathswitch.config import parse_config
+from pathswitch.control import control_text, parse_control, read_enabled
+
+MB = usage.MB
+
+# ---- off switch ----
+
+
+def test_control_round_trip():
+    assert parse_control(control_text(False)) is False
+    assert parse_control(control_text(True)) is True
+
+
+@pytest.mark.parametrize("text", ["", "{", "[]", '{"enabled": "no"}', '{"enabled": 0}', "{}"])
+def test_parse_control_rejects_anything_but_a_bool(text):
+    assert parse_control(text) is None
+
+
+def test_read_enabled_missing_file_is_on(tmp_path):
+    assert read_enabled(tmp_path / "control.json", last=False) is True
+
+
+def test_read_enabled_half_written_file_keeps_last_state(tmp_path):
+    p = tmp_path / "control.json"
+    p.write_text('{"enab', encoding="utf-8")
+    assert read_enabled(p, last=False) is False
+    assert read_enabled(p, last=True) is True
+
+
+def test_read_enabled_reads_the_owner_choice(tmp_path):
+    p = tmp_path / "control.json"
+    p.write_text(control_text(False), encoding="utf-8")
+    assert read_enabled(p, last=True) is False
+
+
+# ---- usage ledger ----
+
+SUBINTERFACES = """
+       MTU  MediaSenseState      Bytes In     Bytes Out  Interface
+----------  ---------------  ------------  ------------  -------------
+4294967295                1             0        132274  Loopback Pseudo-Interface 1
+      1500                1       2121438       2378554  Wi-Fi
+      1500                1     156296374      55100210  Ethernet
+      1500                5             0             0  Bluetooth Network Connection 2
+"""
+
+CAPS = usage.Caps(daily_bytes=100 * MB, monthly_bytes=1000 * MB)
+
+
+def test_parse_subinterfaces_sums_in_and_out():
+    t = usage.parse_subinterfaces(SUBINTERFACES)
+    assert t["Wi-Fi"] == 2121438 + 2378554
+    assert t["Ethernet"] == 156296374 + 55100210
+    assert t["Bluetooth Network Connection 2"] == 0
+    assert usage.parse_subinterfaces("") == {}
+
+
+def test_update_counts_only_backups_between_two_readings():
+    first = usage.update(usage.Ledger(), "2026-12-13", {"Wi-Fi": 100, "Ethernet": 5}, {"Wi-Fi"}, CAPS)
+    assert first.day_bytes == 0  # first sight of a counter adds nothing
+    second = usage.update(first, "2026-12-13", {"Wi-Fi": 400, "Ethernet": 9999}, {"Wi-Fi"}, CAPS)
+    assert (second.day_bytes, second.month_bytes) == (300, 300)
+
+
+def test_update_ignores_a_counter_that_went_backwards():
+    led = usage.Ledger(day="2026-12-13", month="2026-12", counters={"Wi-Fi": 500})
+    after = usage.update(led, "2026-12-13", {"Wi-Fi": 20}, {"Wi-Fi"}, CAPS)
+    assert after.day_bytes == 0
+    assert after.counters == {"Wi-Fi": 20}
+
+
+def test_update_rolls_day_and_month():
+    led = usage.Ledger(day="2026-12-31", day_bytes=50, month="2026-12", month_bytes=900,
+                       over_cap_bytes=7, counters={"Wi-Fi": 0})
+    new_day = usage.update(led, "2027-01-01", {"Wi-Fi": 10}, {"Wi-Fi"}, CAPS)
+    assert (new_day.day_bytes, new_day.month_bytes, new_day.over_cap_bytes) == (10, 10, 0)
+    same_month = usage.update(
+        usage.Ledger(day="2026-12-12", day_bytes=50, month="2026-12", month_bytes=900,
+                     counters={"Wi-Fi": 0}),
+        "2026-12-13", {"Wi-Fi": 10}, {"Wi-Fi"}, CAPS,
+    )
+    assert (same_month.day_bytes, same_month.month_bytes) == (10, 910)
+
+
+def test_bytes_after_a_cap_are_recorded_as_over_cap():
+    led = usage.Ledger(day="2026-12-13", day_bytes=100 * MB, month="2026-12",
+                       month_bytes=100 * MB, counters={"Wi-Fi": 0})
+    after = usage.update(led, "2026-12-13", {"Wi-Fi": 3 * MB}, {"Wi-Fi"}, CAPS)
+    assert after.over_cap_bytes == 3 * MB
+
+
+def test_exhausted_names_the_cap():
+    assert usage.exhausted(usage.Ledger(day_bytes=99 * MB, month_bytes=99 * MB), CAPS) is None
+    assert "daily" in usage.exhausted(usage.Ledger(day_bytes=100 * MB), CAPS)
+    assert "monthly" in usage.exhausted(usage.Ledger(month_bytes=1000 * MB), CAPS)
+    assert "daily" in usage.exhausted(usage.Ledger(), usage.Caps(0, 0)) or "monthly" in usage.exhausted(
+        usage.Ledger(), usage.Caps(0, 0)
+    )
+
+
+def test_ledger_json_round_trip_and_garbage():
+    led = usage.Ledger("2026-12-13", 1, "2026-12", 2, 3, {"Wi-Fi": 4})
+    assert usage.Ledger.from_json(led.to_json()) == led
+    assert usage.Ledger.from_json(None) == usage.Ledger()
+    assert usage.Ledger.from_json({"day_bytes": "lots"}) == usage.Ledger()
+
+
+# ---- config caps ----
+
+GOOD = {"relay": "203.0.113.7", "peer_public_key": "K=", "games": {"Game.exe": ["198.51.100.0/24"]}}
+
+
+def test_caps_default_and_custom():
+    assert parse_config(dict(GOOD)).caps == usage.Caps(500 * MB, 3000 * MB)
+    cfg = parse_config({**GOOD, "backup_daily_mb": 0, "backup_monthly_mb": 10})
+    assert cfg.caps == usage.Caps(0, 10 * MB)
+
+
+@pytest.mark.parametrize("value", [-1, 1.5, "500", True])
+def test_caps_reject_bad_values(value):
+    with pytest.raises(ValueError, match="backup_daily_mb"):
+        parse_config({**GOOD, "backup_daily_mb": value})
+
+
+# ---- tray view ----
+
+NOW = dt.datetime(2026, 12, 13, 22, 0, 0)
+
+
+def status(**kw):
+    base = {"time": "2026-12-13T21:59:58", "enabled": True, "game": False, "active": None,
+            "primary": "Ethernet", "budget": None, "backup_mb_today": 1.5, "cap_mb_today": 500}
+    return {**base, **kw}
+
+
+def test_view_off_wins_over_everything():
+    assert traystate.view(None, switch_on=False, now=NOW).kind == traystate.OFF
+
+
+def test_view_stale_or_missing_status_is_a_problem():
+    assert traystate.view(None, True, NOW).kind == traystate.PROBLEM
+    assert traystate.view(status(time="2026-12-13T21:59:00"), True, NOW).kind == traystate.PROBLEM
+    assert traystate.view(status(time="garbage"), True, NOW).kind == traystate.PROBLEM
+
+
+def test_view_normal_backup_and_limit():
+    ok = traystate.view(status(), True, NOW)
+    assert ok.kind == traystate.OK
+    assert "Ethernet" in ok.tip and "1.5/500 MB" in ok.tip
+    on_backup = traystate.view(status(game=True, active="Wi-Fi"), True, NOW)
+    assert on_backup.kind == traystate.BACKUP
+    assert "Wi-Fi" in on_backup.tip
+    limit = traystate.view(status(budget="daily backup data cap reached (500 MB)"), True, NOW)
+    assert limit.kind == traystate.LIMIT
+
+
+def test_tips_fit_the_tray():
+    long = status(primary="x" * 200, budget="y" * 200)
+    for s in (status(), long):
+        assert len(traystate.view(s, True, NOW).tip) > 0
+
+
+def test_notices_on_moves_caps_problems_and_primary_change():
+    ok = traystate.view(status(game=True, active="Ethernet"), True, NOW)
+    backup = traystate.view(status(game=True, active="Wi-Fi"), True, NOW)
+    titles = lambda a, b: [t for t, _ in traystate.notices(a, b)]  # noqa: E731
+    assert titles(ok, backup) == ["Game moved to Wi-Fi"]
+    assert titles(backup, ok) == ["Game back on Ethernet"]
+    assert titles(backup, backup) == []
+    limit = traystate.view(status(budget="cap"), True, NOW)
+    assert titles(ok, limit) == ["Backup data cap reached"]
+    problem = traystate.view(None, True, NOW)
+    assert titles(ok, problem) == ["pathswitch is not responding"]
+    moved = traystate.view(status(primary="Wi-Fi"), True, NOW)
+    assert titles(ok, moved) == ["All traffic now on Wi-Fi"]
+    assert traystate.notices(None, ok) == []
+
+
+def test_toggle_label():
+    assert "OFF" in traystate.toggle_label(True)
+    assert "ON" in traystate.toggle_label(False)

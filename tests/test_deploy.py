@@ -74,6 +74,7 @@ def make_tree(root, body=b"x = 1\n"):
     (root / "scripts").mkdir()
     (root / "pathswitch" / "a.py").write_bytes(body)
     (root / "scripts" / "watcher.py").write_bytes(b"print()\n")
+    (root / "scripts" / "tray.py").write_bytes(b"print()\n")
 
 
 def test_source_hash_changes_with_content(tmp_path):
@@ -90,10 +91,55 @@ def test_source_hash_ignores_line_endings(tmp_path):
     assert deploy.source_hash(a) == deploy.source_hash(b)
 
 
-def test_source_files_lists_package_and_watcher(tmp_path):
+def test_source_files_lists_package_watcher_and_tray(tmp_path):
     make_tree(tmp_path)
     names = [p.name for p in deploy.source_files(tmp_path)]
-    assert names == ["a.py", "watcher.py"]
+    assert names == ["a.py", "watcher.py", "tray.py"]
+
+
+# ---- tray task / off switch ----
+
+
+def test_tray_task_runs_at_logon_unelevated_for_users():
+    text = deploy.tray_task_xml(r"C:\Py\pythonw.exe", r"C:\Program Files\pathswitch\scripts\tray.py")
+    utf8 = text.replace('encoding="UTF-16"', 'encoding="UTF-8"')
+    doc = xml.dom.minidom.parseString(utf8)  # noqa: S318 - the XML this test just generated
+
+    def get(tag):
+        return doc.getElementsByTagName(tag)[0].firstChild.data
+
+    assert doc.getElementsByTagName("LogonTrigger")
+    assert get("GroupId") == "S-1-5-32-545"
+    assert get("RunLevel") == "LeastPrivilege"
+    assert get("Command") == r"C:\Py\pythonw.exe"
+    assert not doc.getElementsByTagName("UserId")  # never SYSTEM: it must reach the desktop
+
+
+def test_control_acl_grants_users_modify_on_the_file_only(tmp_path):
+    cmd = deploy.control_acl_cmd(tmp_path / "control.json")
+    assert cmd == ["icacls", str(tmp_path / "control.json"), "/grant", "*S-1-5-32-545:(M)"]
+
+
+def test_windowless_prefers_pythonw(tmp_path):
+    (tmp_path / "python.exe").write_bytes(b"")
+    assert deploy.windowless(str(tmp_path / "python.exe")) == str(tmp_path / "python.exe")
+    (tmp_path / "pythonw.exe").write_bytes(b"")
+    assert deploy.windowless(str(tmp_path / "python.exe")) == str(tmp_path / "pythonw.exe")
+
+
+def test_ensure_switch_creates_on_and_keeps_owner_choice(target):
+    deploy.ensure_switch({"steps": []})
+    assert json.loads(deploy.CONTROL_PATH.read_text("utf-8")) == {"enabled": True}
+    deploy.CONTROL_PATH.write_text('{"enabled": false}', encoding="utf-8")
+    deploy.ensure_switch({"steps": []})
+    assert json.loads(deploy.CONTROL_PATH.read_text("utf-8")) == {"enabled": False}
+    assert [c[0] for c in target.calls] == ["icacls", "icacls"]
+
+
+def test_ensure_switch_raises_when_icacls_fails(target, monkeypatch):
+    monkeypatch.setattr(deploy, "_run", FakeRun(fail="icacls"))
+    with pytest.raises(RuntimeError, match="icacls failed"):
+        deploy.ensure_switch({"steps": []})
 
 
 # ---- is_admin / real_python ----
@@ -161,6 +207,7 @@ def target(tmp_path, monkeypatch):
     """Install, config and artifact paths under tmp_path, schtasks stubbed out."""
     monkeypatch.setattr(deploy, "INSTALL_DIR", tmp_path / "install")
     monkeypatch.setattr(deploy, "DEFAULT_PATH", tmp_path / "data" / "config.json")
+    monkeypatch.setattr(deploy, "CONTROL_PATH", tmp_path / "data" / "control.json")
     monkeypatch.setattr(deploy, "ARTIFACT", tmp_path / "logs" / "deploy.json")
     run = FakeRun()
     monkeypatch.setattr(deploy, "_run", run)
@@ -182,8 +229,13 @@ def test_install_writes_config_copies_and_registers(target, monkeypatch):
     assert cfg["relay"] == "5.6.7.8"
     assert (deploy.INSTALL_DIR / "scripts" / "watcher.py").exists()
     assert (deploy.INSTALL_DIR / "pathswitch" / "pathquality.py").exists()
-    assert [c[1] for c in target.calls if c[0] == "schtasks"] == ["/End", "/Create", "/Run"]
-    assert report["steps"][-1] == "task pathswitch registered and started"
+    assert (deploy.INSTALL_DIR / "scripts" / "tray.py").exists()
+    schtasks = [c[1:4] for c in target.calls if c[0] == "schtasks"]
+    assert [c[0] for c in schtasks] == ["/End", "/Create", "/Run", "/Create"]
+    assert schtasks[-1][2] == "pathswitch-tray"
+    assert json.loads(deploy.CONTROL_PATH.read_text("utf-8")) == {"enabled": True}
+    assert "task pathswitch registered and started" in report["steps"]
+    assert report["steps"][-1] == "task pathswitch-tray registered (starts at each logon)"
 
 
 def test_main_does_nothing_when_already_installed(target):

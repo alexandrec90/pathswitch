@@ -15,6 +15,13 @@ after the watcher is running:
     WireGuard roams, so the game's connection inside the tunnel survives the switch.
 When the game exits, every route added is removed. --dry-run logs decisions and changes
 nothing.
+
+Two safeguards the owner can see in the tray (scripts/tray.py), both read every few seconds:
+  * the off switch (pathswitch.control): while off, every game route is removed and
+    nothing is routed;
+  * the backup data budget (pathswitch.usage): every byte a backup network carries is
+    counted, and at the daily or monthly cap backups are neither probed nor used.
+status.json (for the tray) and usage.json (the ledger) are rewritten every five seconds.
 """
 
 from __future__ import annotations
@@ -34,8 +41,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from pathswitch import winnet
+from pathswitch import usage, winnet
 from pathswitch.config import DEFAULT_PATH, STATE_DIR, Config, load_config
+from pathswitch.control import CONTROL_PATH, read_enabled
 from pathswitch.gamewatch import GameTracker
 from pathswitch.icmp import Pinger
 from pathswitch.pathquality import PathStats, PathWindow, Policy, Selector
@@ -99,6 +107,26 @@ def probe_due(now: float, last: float | None, interval: float) -> bool:
     return last is None or now - last >= interval - WAKE_S / 2
 
 
+def now_iso() -> str:
+    return dt.datetime.now().isoformat(timespec="seconds")
+
+
+def save_json(path: Path, data: dict) -> None:
+    """Write beside the target and rename over it, so a reader (the tray, the checks)
+    never sees half a file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data), encoding="utf-8")
+    tmp.replace(path)
+
+
+def load_ledger(path: Path) -> usage.Ledger:
+    try:
+        return usage.Ledger.from_json(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return usage.Ledger()
+
+
 @dataclass
 class Deadlines:
     """Monotonic times at which the loop's periodic jobs are next due."""
@@ -127,6 +155,12 @@ class Watcher:
         log_dir.mkdir(parents=True, exist_ok=True)
         self.log_path = log_dir / "pathswitch.log"
         self.status_path = STATE_DIR / "status.json"
+        self.control_path = CONTROL_PATH
+        self.usage_path = STATE_DIR / "usage.json"
+        self.enabled = True
+        self.last_stats: dict[str, PathStats] = {}
+        self.ledger = load_ledger(self.usage_path)
+        self.budget: str | None = usage.exhausted(self.ledger, cfg.caps)
 
     # ---- plumbing ----
     def log(self, msg: str) -> None:
@@ -147,8 +181,14 @@ class Watcher:
             self.log(f"command failed ({r.returncode}): {' '.join(argv)}: {r.stdout.strip()}")
         return r.stdout
 
-    def _path_interval(self) -> float:
-        return PROBE_INTERVAL_S if self.game_on else 0.0
+    def _path_interval(self, name: str | None = None) -> float:
+        """Probe a network only during a routed game, and a backup only within budget."""
+        if not self.game_on:
+            return 0.0
+        primary = self.paths[0].name if self.paths else None
+        if name is not None and name != primary and self.budget is not None:
+            return 0.0
+        return PROBE_INTERVAL_S
 
     def _tunnel_interval(self) -> float:
         return PROBE_INTERVAL_S * 2 if self.game_on else TUNNEL_IDLE_INTERVAL_S
@@ -185,8 +225,37 @@ class Watcher:
                     self.cfg.relay,
                     PathWindow(self.policy.window_s),
                     self.lock,
-                    self._path_interval,
+                    lambda n=name: self._path_interval(n),
                 )
+        self.account_usage()
+
+    def account_usage(self) -> None:
+        """Count what the backup networks carried since the last reading (usage.py)."""
+        totals = usage.parse_subinterfaces(
+            self.run(["netsh", "interface", "ipv4", "show", "subinterfaces"], change=False)
+        )
+        backups = {p.name for p in self.paths[1:]}
+        self.ledger = usage.update(
+            self.ledger, dt.date.today().isoformat(), totals, backups, self.cfg.caps
+        )
+        budget = usage.exhausted(self.ledger, self.cfg.caps)
+        if budget != self.budget:
+            self.log(f"BUDGET: {budget}: backup networks off" if budget else "BUDGET: within caps")
+            self.budget = budget
+        if not self.dry:
+            save_json(self.usage_path, {"updated": now_iso(), **self.ledger.to_json()})
+
+    def read_switch(self) -> bool:
+        """The owner's off switch (control.py), logged when it changes."""
+        enabled = read_enabled(self.control_path, self.enabled)
+        if enabled != self.enabled:
+            self.log(
+                "SWITCH: turned on by the owner"
+                if enabled
+                else "SWITCH: turned OFF by the owner: game routes removed, nothing routed"
+            )
+            self.enabled = enabled
+        return enabled
 
     def game_pids(self) -> set[int]:
         out = self.run(["tasklist", "/FO", "CSV", "/NH"], change=False)
@@ -325,22 +394,36 @@ class Watcher:
                         s.p90 or "",
                     ]
                 )
-        status = {
-            "time": stamp,
+        self.last_stats = stats
+
+    def status_doc(self) -> dict:
+        """What the tray shows: written every few seconds, game or not."""
+        primary = self.paths[0].name if self.paths else None
+        return {
+            "time": now_iso(),
+            "enabled": self.enabled,
             "game": self.game_on,
-            "active": active,
+            "active": self.selector.active(primary) if self.game_on else None,
             "primary": primary,
-            "paths": {k: v.__dict__ for k, v in stats.items()},
+            "backups": [p.name for p in self.paths[1:]],
+            "budget": self.budget,
+            "backup_mb_today": round(self.ledger.day_bytes / usage.MB, 1),
+            "backup_mb_month": round(self.ledger.month_bytes / usage.MB, 1),
+            "cap_mb_today": self.cfg.backup_daily_mb,
+            "cap_mb_month": self.cfg.backup_monthly_mb,
+            "paths": {k: v.__dict__ for k, v in self.last_stats.items()} if self.game_on else {},
         }
+
+    def write_status(self) -> None:
         if not self.dry:
-            self.status_path.parent.mkdir(parents=True, exist_ok=True)
-            self.status_path.write_text(json.dumps(status), encoding="utf-8")
+            save_json(self.status_path, self.status_doc())
 
     # ---- main loop ----
     def tick(self, now: float, due: Deadlines) -> None:
         """One pass of the loop: each job runs when its deadline in ``due`` has come."""
         if now >= due.interfaces:
             self.refresh_interfaces()
+            self.write_status()
             due.interfaces = now + 5
         if now >= due.game:
             self.check_game(now)
@@ -352,8 +435,9 @@ class Watcher:
             stats = {
                 p.name: self.probers[p.name].window.stats(now)
                 for p in self.paths
-                if p.name in self.probers
+                if p.name in self.probers and (p.name == primary or self.budget is None)
             }
+        self.last_stats = stats
         _, reason = self.selector.decide(now, stats, primary, self.tunnel_silent_s(now))
         self.sync_route(reason)
         if now >= due.stats:
@@ -361,8 +445,16 @@ class Watcher:
             due.stats = now + 60
 
     def check_game(self, now: float) -> None:
-        """Start or end the routed session as the game's processes come and go."""
+        """Start or end the routed session as the game's processes come and go, and obey
+        the off switch: while off, nothing is routed, and a game started meanwhile stays
+        direct for its whole session."""
         pids = self.game_pids()
+        if not self.read_switch():
+            if self.game_on:
+                self.set_game(False, now)
+            self.games.update(pids)
+            self.games.skip(pids)
+            return
         active = self.games.update(pids)
         if active and not self.game_on:
             self.start_game(pids, now)
