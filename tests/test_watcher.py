@@ -225,3 +225,34 @@ def test_main_logs_a_crash_then_reraises_it(fake_watcher):
         watcher.main([])
     assert fake_watcher.logged and fake_watcher.logged[0].startswith("CRASH ")
     assert "boom" in fake_watcher.logged[0]
+
+
+# ---- probe scheduling ----
+
+
+def test_probe_due_first_probe_is_immediate():
+    assert watcher.probe_due(100.0, None, 5.0) is True
+
+
+def test_probe_due_paused_never_sends():
+    assert watcher.probe_due(100.0, None, 0.0) is False
+    assert watcher.probe_due(100.0, 0.0, 0.0) is False
+
+
+def test_probe_due_waits_out_the_interval():
+    assert watcher.probe_due(102.0, 100.0, 5.0) is False
+    assert watcher.probe_due(105.0, 100.0, 5.0) is True
+
+
+def test_faster_interval_takes_effect_without_waiting_out_the_slow_one():
+    # Regression, 2026-12-13: an idle 5 s tunnel check did not speed up at game start
+    # until its 5 s sleep ended, so the tunnel looked silent and the game was moved to
+    # the hotspot four seconds in. Half a second after the last idle probe, a game
+    # start (interval 0.5) must probe now, not 4.5 s later.
+    last_idle_probe = 100.0
+    assert watcher.probe_due(100.5, last_idle_probe, 5.0) is False
+    assert watcher.probe_due(100.5, last_idle_probe, 0.5) is True
+
+
+def test_prober_rereads_its_interval_often():
+    assert watcher.WAKE_S <= 0.1
