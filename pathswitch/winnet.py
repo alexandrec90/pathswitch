@@ -1,0 +1,183 @@
+"""Parsing and command building for the Windows networking tools the watcher drives.
+
+Pure functions only: each takes tool output or arguments and returns data or an argv list.
+The watcher runs the commands. Stdlib only (see pathquality.py).
+
+Nothing here knows which networks exist. Every connected adapter with an address and a
+default gateway is a candidate path, whatever it is: Ethernet, Wi-Fi, USB tethering.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import ipaddress
+import re
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class IfaceConfig:
+    ip: str | None = None
+    subnet: str | None = None
+    gateway: str | None = None
+    metric: int = 0  # interface metric plus gateway metric
+
+
+def parse_netsh_config(text: str) -> dict[str, IfaceConfig]:
+    """Parse ``netsh interface ipv4 show config`` (every interface) into {name: config}.
+
+    A disconnected adapter keeps listing its old gateway but loses its IP address, so
+    callers must check both, plus the connected state from parse_netsh_interfaces.
+    """
+    out: dict[str, IfaceConfig] = {}
+    name: str | None = None
+    vals: dict[str, str] = {}
+
+    def flush() -> None:
+        if name is None:
+            return
+        metric = 0
+        for key in ("InterfaceMetric", "Gateway Metric"):
+            if vals.get(key, "").isdigit():
+                metric += int(vals[key])
+        subnet = vals.get("Subnet Prefix", "").split(" ")[0] or None
+        out[name] = IfaceConfig(
+            ip=vals.get("IP Address"),
+            subnet=subnet,
+            gateway=vals.get("Default Gateway"),
+            metric=metric,
+        )
+
+    for line in text.splitlines():
+        m = re.match(r'\s*Configuration for interface "(.+)"\s*$', line)
+        if m:
+            flush()
+            name, vals = m.group(1), {}
+            continue
+        m = re.match(r"\s*([A-Za-z][A-Za-z ]*?):\s+(\S.*?)\s*$", line)
+        if m and name is not None and m.group(1) not in vals:
+            vals[m.group(1)] = m.group(2)
+    flush()
+    return out
+
+
+def parse_netsh_interfaces(text: str) -> dict[str, tuple[int, bool]]:
+    """Parse ``netsh interface ipv4 show interfaces`` into {name: (index, connected)}."""
+    out: dict[str, tuple[int, bool]] = {}
+    for line in text.splitlines():
+        m = re.match(r"\s*(\d+)\s+\d+\s+\d+\s+(connected|disconnected)\s+(.+?)\s*$", line)
+        if m:
+            out[m.group(3)] = (int(m.group(1)), m.group(2) == "connected")
+    return out
+
+
+@dataclass(frozen=True)
+class NetPath:
+    """One network the tunnel could ride: an adapter with its own way to the internet."""
+
+    name: str
+    index: int
+    ip: str
+    gateway: str
+    metric: int
+
+
+def usable_paths(
+    configs: dict[str, IfaceConfig],
+    ifaces: dict[str, tuple[int, bool]],
+    exclude: frozenset[str] | set[str] = frozenset(),
+) -> list[NetPath]:
+    """Every connected adapter that can reach the internet, primary (lowest metric) first.
+
+    Refused: disconnected, no address or gateway, a link-local 169.254 address (no DHCP
+    lease), a name in ``exclude`` (the tunnel itself), and a second adapter on the same
+    subnet behind the same gateway as one already listed (Wi-Fi joined to the same router
+    as the Ethernet: one network, one dead uplink, not a backup).
+    """
+    found: list[NetPath] = []
+    for name, cfg in configs.items():
+        idx, connected = ifaces.get(name, (0, False))
+        if name in exclude or not connected or not cfg.ip or not cfg.gateway:
+            continue
+        try:
+            ip = ipaddress.IPv4Address(cfg.ip)
+            ipaddress.IPv4Address(cfg.gateway)
+        except ValueError:
+            continue
+        if ip.is_link_local or ip.is_loopback or ip.is_unspecified:
+            continue
+        found.append(NetPath(name, idx, cfg.ip, cfg.gateway, cfg.metric))
+    found.sort(key=lambda p: (p.metric, p.index, p.name))
+    paths: list[NetPath] = []
+    seen: set[tuple[str | None, str]] = set()
+    for p in found:
+        key = (configs[p.name].subnet, p.gateway)
+        if key in seen:
+            continue
+        seen.add(key)
+        paths.append(p)
+    return paths
+
+
+def parse_tasklist_pids(text: str, images: tuple[str, ...]) -> set[int]:
+    """PIDs of the named images from ``tasklist /FO CSV /NH`` (names case-insensitive)."""
+    want = {i.lower() for i in images}
+    pids: set[int] = set()
+    for row in csv.reader(io.StringIO(text)):
+        if len(row) >= 2 and row[0].lower() in want and row[1].strip().isdigit():
+            pids.add(int(row[1]))
+    return pids
+
+
+@dataclass(frozen=True)
+class Route:
+    prefix: str
+    if_index: int
+    target: str  # next-hop address, or the interface name for an on-link route
+
+
+def parse_netsh_routes(text: str) -> list[Route]:
+    """Parse ``netsh interface ipv4 show route`` (Publish Type Met Prefix Idx Gateway/Name)."""
+    routes = []
+    for line in text.splitlines():
+        m = re.match(r"\s*(?:Yes|No)\s+\S+\s+\d+\s+(\S+/\d+)\s+(\d+)\s+(.+?)\s*$", line)
+        if m:
+            routes.append(Route(m.group(1), int(m.group(2)), m.group(3)))
+    return routes
+
+
+def find_route(routes: list[Route], prefix: str, if_index: int | None = None) -> Route | None:
+    want = _prefix(prefix)
+    return next(
+        (r for r in routes if r.prefix == want and if_index in (None, r.if_index)), None
+    )
+
+
+def name_for_index(ifaces: dict[str, tuple[int, bool]], index: int) -> str | None:
+    return next((n for n, (i, _) in ifaces.items() if i == index), None)
+
+
+def _prefix(p: str) -> str:
+    return str(ipaddress.ip_network(p, strict=True))
+
+
+def add_route_cmd(prefix: str, iface: str, gateway: str | None = None) -> list[str]:
+    """netsh argv adding an active-store route; on-link when gateway is None."""
+    cmd = ["netsh", "interface", "ipv4", "add", "route", _prefix(prefix), iface]
+    if gateway:
+        cmd.append(str(ipaddress.ip_address(gateway)))
+    return [*cmd, "metric=1", "store=active"]
+
+
+def delete_route_cmd(prefix: str, iface: str, gateway: str | None = None) -> list[str]:
+    cmd = ["netsh", "interface", "ipv4", "delete", "route", _prefix(prefix), iface]
+    if gateway:
+        cmd.append(str(ipaddress.ip_address(gateway)))
+    return [*cmd, "store=active"]
+
+
+def wg_allowed_ips_cmd(wg_exe: str, tunnel: str, peer: str, prefixes: list[str]) -> list[str]:
+    if not prefixes:
+        raise ValueError("a peer needs at least one allowed prefix")
+    return [wg_exe, "set", tunnel, "peer", peer, "allowed-ips", ",".join(_prefix(p) for p in prefixes)]
