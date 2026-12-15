@@ -175,6 +175,24 @@ def delete_route_cmd(prefix: str, iface: str, gateway: str | None = None) -> lis
     return [*cmd, "store=active"]
 
 
+def refuse_ipv6_cmd(prefix: str, tunnel: str, on: bool) -> list[str]:
+    """netsh argv making an IPv6 range unreachable (on), or reachable again: an
+    active-store route for it into the tunnel, which has no IPv6 address and carries none.
+
+    The tunnel is IPv4-only, so a game that reached its servers over IPv6 went around it:
+    D2R's Battle.net login did, and dropped with Rogers mid-session (2026-12-14). Measured
+    that night with Battle.net's login servers: under this route Windows' name lookup lists
+    the IPv4 address first, so a client connects through the tunnel at once (120 ms),
+    and a connection already open over IPv6 carries on. A firewall block refused new IPv6
+    connections as fast but cut the running game's login off.
+    """
+    if ipaddress.ip_network(prefix, strict=True).version != 6:
+        raise ValueError(f"not an IPv6 range: {prefix}")
+    verb = ["add" if on else "delete", "route", _prefix(prefix), tunnel]
+    metric = ["metric=1"] if on else []
+    return ["netsh", "interface", "ipv6", *verb, *metric, "store=active"]
+
+
 def wg_rebind_cmd(wg_exe: str, tunnel: str) -> list[str]:
     """argv giving the tunnel a fresh random listen port, so WireGuard reopens its socket.
 

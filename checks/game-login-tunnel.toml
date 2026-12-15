@@ -1,0 +1,35 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`):
+# written from the owner's request, run by a checker that never saw the fix, and measured
+# again on every health run once it passes.
+#
+# It reads the PC's live TCP connections (`netstat`) for the running game: during a
+# session pathswitch routes, the game's Battle.net login connection (port 1119) must be
+# inside the tunnel, not on IPv6 beside it. It also times Battle.net's login by name, the
+# thing that broke the last time IPv6 was in the way. Measure it with the game open and
+# logged in: `routed_session = 0` means no routed game was running, so the login lines
+# say nothing about play.
+
+request = "I just got disconnected from rogers - does system work? I think ipv6 was removed previously for a reason. Please fix but make sure you test e2e."
+symptom = "D2R was disconnected from Battle.net during a routed session while Rogers lost packets: its login connection went to 2604:5580:22::2210:92bc port 1119 over Ethernet's IPv6, outside the tunnel, which carries only IPv4 (2026-12-14 23:37)."
+asked = "2026-12-14"
+on = "DESKTOP-ML5F3PJ"
+
+run = [
+  '"{python}" "{checkout}\checks\login_check.py" report',
+]
+
+# Login connections of the running game that are outside the tunnel in a routed session.
+[measure.logins_outside_tunnel]
+max = 0
+
+# IPv6 ranges the watcher is set to refuse: with none, the line above is only luck.
+[measure.ipv6_ranges_refused]
+min = 1
+
+# Battle.net's login server, reached by name the way the game does, answers within 3 s.
+[measure.bnet_login_ms]
+max = 3000
+
+# The watcher answers (its status is fresh).
+[measure.status_age_s]
+max = 30

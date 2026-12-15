@@ -13,6 +13,7 @@ Status line on the terminal; details in logs/deploy.json.
 
     python scripts/deploy.py --relay 203.0.113.7 --peer <key> --game Game.exe=198.51.100.0/24
     python scripts/deploy.py --hotspot "My Phone"   # a saved Wi-Fi profile to rejoin
+    python scripts/deploy.py --refuse-ipv6 2001:db8::/32   # a game's IPv6 servers
     python scripts/deploy.py            # redeploy code, keep the existing config
 """
 
@@ -156,9 +157,10 @@ def build_config(
     peer: str | None,
     games: list[str] | None = None,
     hotspots: list[str] | None = None,
+    ipv6_refused: list[str] | None = None,
 ) -> dict:
     """Merge flags over the installed config; each --game replaces that game's ranges, each
-    --hotspot is added to the list once."""
+    --hotspot and --refuse-ipv6 is added to its list once."""
     data = dict(existing or {})
     if relay:
         data["relay"] = relay
@@ -170,10 +172,11 @@ def build_config(
             image, prefixes = parse_game(spec)
             merged[image] = prefixes
         data["games"] = merged
-    if hotspots:
-        names = list(data.get("hotspots") or [])
-        names += [h for h in dict.fromkeys(h.strip() for h in hotspots) if h and h not in names]
-        data["hotspots"] = names
+    for key, added in (("hotspots", hotspots), ("ipv6_refused", ipv6_refused)):
+        if added:
+            names = list(data.get(key) or [])
+            names += [n for n in dict.fromkeys(a.strip() for a in added) if n and n not in names]
+            data[key] = names
     parse_config(data)  # raises ValueError when incomplete or invalid
     return data
 
@@ -216,11 +219,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--peer")
     ap.add_argument("--game", action="append", help="IMAGE=PREFIX[,PREFIX...], repeatable")
     ap.add_argument("--hotspot", action="append", help="saved Wi-Fi profile to rejoin, repeatable")
+    ap.add_argument("--refuse-ipv6", action="append", help="a game's IPv6 range, repeatable")
     args = ap.parse_args(argv)
     stamp = INSTALL_DIR / "VERSION"
     want = source_hash(ROOT)
     report: dict = {"ok": False, "steps": [], "version": want}
-    flags = bool(args.relay or args.peer or args.game or args.hotspot)
+    flags = bool(args.relay or args.peer or args.game or args.hotspot or args.refuse_ipv6)
     if not flags and stamp.exists() and stamp.read_text("utf-8").strip() == want:
         report["ok"] = True
         report["steps"].append("already installed; nothing to do")
@@ -242,7 +246,9 @@ def install(args: argparse.Namespace, report: dict) -> None:
     if not is_admin():
         raise PermissionError("needs an elevated prompt (task registration, Program Files)")
     existing = json.loads(DEFAULT_PATH.read_text("utf-8")) if DEFAULT_PATH.exists() else None
-    cfg = build_config(existing, args.relay, args.peer, args.game, args.hotspot)
+    cfg = build_config(
+        existing, args.relay, args.peer, args.game, args.hotspot, args.refuse_ipv6
+    )
     DEFAULT_PATH.parent.mkdir(parents=True, exist_ok=True)
     DEFAULT_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
     report["steps"].append(f"config {DEFAULT_PATH}")

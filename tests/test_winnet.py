@@ -208,6 +208,26 @@ def test_route_commands_reject_bad_input():
         winnet.add_route_cmd("1.2.3.4/32", "x", "gateway")
 
 
+def test_refuse_ipv6_cmd_routes_the_range_into_the_ipv4_only_tunnel():
+    head = ["netsh", "interface", "ipv6"]
+    route = ["route", "2001:db8::/32", "pathswitch"]
+    assert winnet.refuse_ipv6_cmd("2001:db8::/32", "pathswitch", on=True) == [
+        *head,
+        "add",
+        *route,
+        "metric=1",
+        "store=active",
+    ]
+    assert winnet.refuse_ipv6_cmd("2001:db8::/32", "pathswitch", on=False) == [
+        *head,
+        "delete",
+        *route,
+        "store=active",
+    ]
+    with pytest.raises(ValueError, match="not an IPv6 range"):
+        winnet.refuse_ipv6_cmd("34.0.0.0/8", "pathswitch", on=True)
+
+
 def test_wg_rebind_cmd_asks_for_a_fresh_random_port():
     assert winnet.wg_rebind_cmd("wg", "pathswitch") == [
         "wg",

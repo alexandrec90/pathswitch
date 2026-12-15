@@ -15,6 +15,7 @@ picked.
 | selection rules (thresholds, hysteresis) | `pathswitch/pathquality.py` |
 | network discovery, routes | `pathswitch/winnet.py` |
 | rejoining the phone hotspot when in range | `pathswitch/hotspot.py`, config `hotspots` |
+| keeping the game off IPv6, which bypasses the tunnel | `winnet.refuse_ipv6_cmd`, config `ipv6_refused` |
 | games and the relay | `C:\ProgramData\pathswitch\config.json` (`pathswitch/config.py` documents it) |
 | install on a PC | `python scripts/deploy.py --relay <ip> --peer <key> --game Game.exe=<prefix>,...` (elevated) |
 | relay probe echo | `relay/setup.py`, run on the VM with sudo |
