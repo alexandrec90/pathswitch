@@ -10,10 +10,9 @@ machine, not to the code, so they live in C:\\ProgramData\\pathswitch\\config.js
     }
 
 ``games`` maps each game's process image to the IPv4 ranges of its servers. Only those
-ranges ever enter the tunnel, plus any server learned while playing (pathswitch/coverage.py,
-which also says what the range name "google-cloud" stands for).
-``backup_daily_mb`` and ``backup_monthly_mb`` cap what backup networks may carry (0 never
-uses a backup). ``ipv6_managed`` lists the adapters whose IPv6 is kept off unless their network needs it (default ["Wi-Fi"]; [] leaves IPv6 alone).
+ranges ever enter the tunnel. ``backup_daily_mb`` and ``backup_monthly_mb`` cap what backup
+networks may carry (0 never uses a backup). ``ipv6_managed`` lists the adapters whose IPv6
+is kept off unless their network needs it (default ["Wi-Fi"]; [] leaves IPv6 alone).
 ``launch`` is "auto" (default: a game goes direct when the main network has been steady)
 or "relay" (always through the relay). ``hotspots`` lists saved Wi-Fi profiles (the phone
 hotspot) that idle Wi-Fi rejoins whenever one is in range (pathswitch/hotspot.py; default
@@ -30,7 +29,6 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from pathswitch.coverage import expand
 from pathswitch.usage import MB, Caps
 
 DEFAULT_PATH = Path(r"C:\ProgramData\pathswitch\config.json")
@@ -90,12 +88,11 @@ def _parse_games(games: object) -> dict[str, tuple[str, ...]]:
             raise ValueError(f"games key must be a process image like Game.exe: {image!r}")
         if not isinstance(prefixes, list) or not prefixes:
             raise ValueError(f"games[{image!r}] must be a non-empty list of prefixes")
-        ranges = expand(prefixes)
-        for p in ranges:
+        for p in prefixes:
             net = ipaddress.ip_network(p, strict=True)  # raises ValueError on a bad prefix
             if net.version != 4:
                 raise ValueError(f"games[{image!r}]: only IPv4 ranges are tunnelled: {p}")
-        out[image] = tuple(ranges)
+        out[image] = tuple(prefixes)
     return out
 
 

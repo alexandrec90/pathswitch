@@ -12,8 +12,6 @@ steady for half an hour, and through the relay otherwise. While a routed session
     the tunnel answers; on a network that blocks it the game is left on the direct path;
   * its servers' IPv6 ranges (config ``ipv6_refused``) are made unreachable, so the game
     uses IPv4 and no connection of it goes around the tunnel (winnet.refuse_ipv6_cmd);
-  * a server it reaches outside the tunnel anyway is learned and routed from the next
-    connection on (pathswitch.coverage);
   * the relay is probed over every network four times a second with UDP to its
     WireGuard port (pathswitch.udpprobe; ICMP is throttled on some links and lies), and
     pathswitch.pathquality decides which one carries the tunnel;
@@ -44,9 +42,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from pathswitch import hotspot, launchmode, processes, winnet
+from pathswitch import hotspot, launchmode, winnet
 from pathswitch.config import DEFAULT_PATH, STATE_DIR, Config, load_config
-from pathswitch.coverage import Coverage
 from pathswitch.gamewatch import GameTracker
 from pathswitch.guard import Guard, now_iso, save_json
 from pathswitch.icmp import Pinger
@@ -122,6 +119,20 @@ def describe(paths: list[winnet.NetPath]) -> str:
     )
 
 
+def game_route_cmds(cfg: Config, on: bool) -> list[list[str]]:
+    """Commands putting the game's ranges into the tunnel and refusing its IPv6 ranges,
+    which would go around it, or undoing both."""
+    prefixes = list(cfg.game_prefixes)
+    allowed = [cfg.tunnel_subnet, *prefixes] if on else [cfg.tunnel_subnet]
+    route = winnet.add_route_cmd if on else winnet.delete_route_cmd
+    routes = [route(p, cfg.tunnel) for p in prefixes]
+    wg = winnet.wg_allowed_ips_cmd(cfg.wg_exe, cfg.tunnel, cfg.peer_public_key, allowed)
+    v6 = [winnet.refuse_ipv6_cmd(p, cfg.tunnel, on) for p in cfg.ipv6_refused]
+    # In: WireGuard accepts the ranges before Windows sends them, and IPv6 is refused once
+    # IPv4 has its way through. Out: the reverse.
+    return [wg, *routes, *v6] if on else [*v6, *routes, wg]
+
+
 def append_stats(
     path: Path, stats: dict[str, PathStats], active: str | None, primary: str | None
 ) -> None:
@@ -180,10 +191,6 @@ class Watcher:
         self.health = launchmode.Health()
         self.session: str | None = None  # launchmode.DIRECT or RELAY while a game runs
         self.rejoiner = hotspot.Rejoiner(cfg.hotspots)
-        learned = STATE_DIR / "learned.json"
-        self.cover = Coverage(
-            cfg, lambda argv: self.run(argv), lambda cmds: self.batch(cmds), self.log, learned
-        )
 
     # ---- plumbing ----
     def log(self, msg: str) -> None:
@@ -203,17 +210,6 @@ class Watcher:
         if change and r.returncode != 0:
             self.log(f"command failed ({r.returncode}): {' '.join(argv)}: {r.stdout.strip()}")
         return r.stdout
-
-    def batch(self, cmds: list[list[str]]) -> None:
-        """Run several netsh changes in one process (winnet.netsh_script)."""
-        if self.dry or not cmds:
-            for argv in cmds:
-                self.run(argv)
-            return
-        script = winnet.netsh_script(cmds)
-        kw = {"capture_output": True, "text": True, "check": False, "creationflags": NO_WINDOW}
-        if errors := winnet.netsh_errors(subprocess.run(["netsh"], input=script, **kw).stdout):
-            self.log(f"netsh: {len(errors)} of {len(cmds)} changes failed: {errors[0]}")
 
     def _path_interval(self, name: str | None = None) -> float:
         """The main network always (slowly between routed games, for launchmode's history);
@@ -235,10 +231,7 @@ class Watcher:
             self.run(["netsh", "interface", "ipv4", "show", "config"], change=False)
         )
         paths = winnet.usable_paths(configs, self.ifaces, exclude={self.cfg.tunnel})
-        # Not the metric: Windows re-rates Wi-Fi every few seconds and it buried the log.
-        if [(p.name, p.ip, p.gateway) for p in paths] != [
-            (p.name, p.ip, p.gateway) for p in self.paths
-        ]:
+        if describe(paths) != describe(self.paths):
             self.log("networks: " + describe(paths))
         self.paths = paths
         wanted = {p.name: p.ip for p in paths}
@@ -286,7 +279,8 @@ class Watcher:
             self.run(hotspot.connect_cmd(adapter, name))
 
     def game_pids(self) -> set[int]:
-        return processes.matching(processes.snapshot(), self.cfg.game_images)
+        out = self.run(["tasklist", "/FO", "CSV", "/NH"], change=False)
+        return winnet.parse_tasklist_pids(out, self.cfg.game_images)
 
     def tunnel_silent_s(self, now: float) -> float:
         with self.lock:
@@ -314,13 +308,15 @@ class Watcher:
     def set_game(self, on: bool, now: float) -> None:
         if on:
             self.log("GAME ON: routing game ranges into the tunnel")
-            self.cover.start()
+            for argv in game_route_cmds(self.cfg, on=True):
+                self.run(argv)
             self.selector = Selector(self.policy, since=now)
         else:
             self.log("GAME OFF: removing game routes")
             self.selector.current = None
             self.sync_route("game ended")
-            self.cover.stop()
+            for argv in game_route_cmds(self.cfg, on=False):
+                self.run(argv)
             with self.lock:
                 for prober in self.probers.values():
                     prober.window.clear()
@@ -422,8 +418,6 @@ class Watcher:
             self.start_game(pids, now)
         elif not active and self.game_on:
             self.set_game(False, now)
-        elif self.game_on:
-            self.cover.update(self.run(["netstat", "-ano", "-p", "TCP"], change=False), pids)
 
     def main(self) -> None:
         self.refresh_interfaces()
@@ -462,10 +456,8 @@ def startup(w: Watcher, now: float) -> None:
     )
     pids = w.game_pids()
     tunnel_idx = w.ifaces.get(w.cfg.tunnel, (None, False))[0]
-    if tunnel_idx is not None:
-        v6 = w.run(["netsh", "interface", "ipv6", "show", "route"], change=False)
-        w.cover.found(routes, winnet.parse_netsh_routes(v6), tunnel_idx)
-    if pids and w.cover.routed:
+    game_route = winnet.find_route(routes, w.cfg.game_prefixes[0], tunnel_idx)
+    if pids and tunnel_idx is not None and game_route is not None:
         w.games.adopt(pids)
         w.game_on = True
         w.session = launchmode.RELAY
@@ -475,7 +467,7 @@ def startup(w: Watcher, now: float) -> None:
         if relay_route is not None and name:
             w.override = (name, relay_route.target)
             w.selector.current = name
-        w.cover.adopt()
+        refuse_missing_ipv6(w, tunnel_idx)
         w.log(
             f"adopted running routed game session (pid {sorted(pids)}, "
             f"path {w.selector.current or 'primary'})"
@@ -490,12 +482,26 @@ def startup(w: Watcher, now: float) -> None:
         )
 
 
+def refuse_missing_ipv6(w: Watcher, tunnel_idx: int) -> None:
+    """Refuse the IPv6 ranges an adopted session does not refuse yet: the watcher that
+    started it may have been a version, or a config, without them."""
+    if not w.cfg.ipv6_refused:
+        return
+    routes = winnet.parse_netsh_routes(
+        w.run(["netsh", "interface", "ipv6", "show", "route"], change=False)
+    )
+    for p in w.cfg.ipv6_refused:
+        if winnet.find_route(routes, p, tunnel_idx) is None:
+            w.run(winnet.refuse_ipv6_cmd(p, w.cfg.tunnel, on=True))
+
+
 def cleanup_leftovers(w: Watcher) -> None:
-    """Remove the routes a crashed earlier run left behind (``Coverage.found``)."""
+    """Remove routes a crashed earlier run may have left behind, quietly."""
     if w.dry:
         return
     w.run(["route", "delete", w.cfg.relay], change=False)
-    w.cover.stop()
+    for argv in game_route_cmds(w.cfg, on=False):
+        w.run(argv, change=False)
 
 
 def main(argv: list[str] | None = None) -> int:

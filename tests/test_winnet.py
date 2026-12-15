@@ -139,25 +139,18 @@ def test_usable_paths_keeps_different_networks_with_same_gateway_address():
     assert len(winnet.usable_paths(configs, ifaces)) == 2
 
 
-def test_netsh_script_is_one_line_per_change_with_names_quoted():
-    cmds = [
-        winnet.add_route_cmd("192.0.2.0/24", "pathswitch"),
-        winnet.delete_route_cmd("192.0.2.0/24", "Wi-Fi 2"),
-    ]
-    assert winnet.netsh_script(cmds).splitlines() == [
-        "interface ipv4 add route 192.0.2.0/24 pathswitch metric=1 store=active",
-        'interface ipv4 delete route 192.0.2.0/24 "Wi-Fi 2" store=active',
-        "bye",
-    ]
+TASKLIST = """"System Idle Process","0","Services","0","8 K"
+"D2R.exe","10696","Console","1","3,145,728 K"
+"game.EXE","222","Console","1","1 K"
+"chrome.exe","4","Console","1","1 K"
+"""
 
 
-def test_netsh_errors_keeps_only_what_went_wrong():
-    # Captured from netsh reading its standard input (2026-12-15).
-    assert winnet.netsh_errors("netsh>Ok.\n\nnetsh>\n") == []
-    denied = "netsh>The requested operation requires elevation (Run as administrator).\n\nnetsh>\n"
-    assert winnet.netsh_errors(denied) == [
-        "The requested operation requires elevation (Run as administrator)."
-    ]
+def test_parse_tasklist_filters_images_case_insensitively():
+    assert winnet.parse_tasklist_pids(TASKLIST, ("Game.exe",)) == {222}
+    assert winnet.parse_tasklist_pids(TASKLIST, ("D2R.exe", "game.exe")) == {10696, 222}
+    assert winnet.parse_tasklist_pids(TASKLIST, ("Other.exe",)) == set()
+    assert winnet.parse_tasklist_pids("INFO: No tasks are running", ("x.exe",)) == set()
 
 
 ROUTES = """
