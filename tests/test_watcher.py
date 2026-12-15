@@ -1,6 +1,7 @@
 import dataclasses
 import threading
 import time
+import types
 
 import pytest
 from scriptload import load_script
@@ -31,6 +32,8 @@ def w(tmp_path, monkeypatch):
     obj.status_path = tmp_path / "status.json"
     obj.calls = []
     monkeypatch.setattr(obj, "run", lambda argv, change=True: obj.calls.append(argv) or "")
+    monkeypatch.setattr(obj, "batch", lambda cmds: [obj.run(argv) for argv in cmds] and None)
+    obj.cover.path, obj.cover.learned = tmp_path / "learned.json", []
     obj.paths = [
         winnet.NetPath("Hotel", 7, "10.20.0.5", "10.20.0.1", 25),
         winnet.NetPath("Phone", 21, "192.168.42.10", "192.168.42.129", 35),
@@ -526,9 +529,12 @@ def test_tick_makes_the_selector_wary_after_spells(w, monkeypatch):
     assert "WARY:" in w.log_path.read_text(encoding="utf-8")
 
 
-def test_game_route_cmds_let_wireguard_in_first_and_out_last(w):
-    on = watcher.game_route_cmds(w.cfg, on=True)
-    off = watcher.game_route_cmds(w.cfg, on=False)
+def test_game_routes_let_wireguard_in_first_and_out_last(w):
+    w.set_game(True, 100.0)
+    on = list(w.calls)
+    w.calls.clear()
+    w.set_game(False, 200.0)
+    off = list(w.calls)
     assert on[0] == winnet.wg_allowed_ips_cmd(
         w.cfg.wg_exe, "pathswitch", "K=", ["10.66.0.0/24", "198.51.100.0/24"]
     )
@@ -689,17 +695,19 @@ V6_RANGE = "2001:db8::/32"
 def test_a_routed_session_refuses_the_games_ipv6_and_gives_it_back(w):
     """Regression 2026-12-14: D2R's Battle.net login went over Ethernet's IPv6, outside
     the tunnel, and dropped with Rogers in the middle of a routed session."""
-    w.cfg = dataclasses.replace(w.cfg, ipv6_refused=(V6_RANGE,))
+    w.cfg = w.cover.cfg = dataclasses.replace(w.cfg, ipv6_refused=(V6_RANGE,))
     w.tunnel.add(99.0, 50.0)
     w.start_game({42}, now=100.0)
-    assert w.calls[-1] == winnet.refuse_ipv6_cmd(V6_RANGE, "pathswitch", on=True)
+    # Before any IPv4 route: on 2026-12-15 it went in last and the login beat it.
+    adds = [c for c in w.calls if "add" in c]
+    assert adds[0] == winnet.refuse_ipv6_cmd(V6_RANGE, "pathswitch", on=True)
     w.calls.clear()
     w.set_game(False, now=200.0)
     assert winnet.refuse_ipv6_cmd(V6_RANGE, "pathswitch", on=False) in w.calls
 
 
 def test_a_direct_session_leaves_ipv6_alone(w):
-    w.cfg = dataclasses.replace(w.cfg, ipv6_refused=(V6_RANGE,))
+    w.cfg = w.cover.cfg = dataclasses.replace(w.cfg, ipv6_refused=(V6_RANGE,))
     w.tunnel.add(99.0, 50.0)
     w.health.last = STEADY
     w.start_game({42}, now=100.0)
@@ -708,24 +716,85 @@ def test_a_direct_session_leaves_ipv6_alone(w):
 
 @pytest.mark.parametrize(("ipv6_routes", "adds"), [("", 1), (V6_REFUSED, 0)])
 def test_startup_refuses_ipv6_an_adopted_session_does_not_refuse_yet(restart, ipv6_routes, adds):
-    restart.cfg = dataclasses.replace(restart.cfg, ipv6_refused=(V6_RANGE,))
+    cfg = dataclasses.replace(restart.cfg, ipv6_refused=(V6_RANGE,))
+    restart.cfg = restart.cover.cfg = cfg
     restart.routes, restart.pids = ROUTES_LEFT_ROUTED + ipv6_routes, {42}
     watcher.startup(restart, 100.0)
     refuse = winnet.refuse_ipv6_cmd(V6_RANGE, "pathswitch", on=True)
     assert restart.calls.count(refuse) == adds
 
 
-def test_refuse_missing_ipv6_asks_windows_nothing_without_ranges(restart):
-    watcher.refuse_missing_ipv6(restart, 52)
-    assert restart.calls == []
+def test_startup_adopts_a_session_routed_under_an_older_range_list(restart):
+    """The ranges in the tunnel are read from Windows: judged by the new config's first
+    range, an update in the middle of a game would have removed its routes."""
+    games = {"Game.exe": ("192.0.2.0/24", "198.51.100.0/24")}
+    restart.cfg = restart.cover.cfg = dataclasses.replace(restart.cfg, games=games)
+    restart.routes, restart.pids = ROUTES_LEFT_ROUTED, {42}
+    watcher.startup(restart, 100.0)
+    assert restart.game_on
+    assert restart.cover.routed == ["198.51.100.0/24"]
 
 
-def test_cleanup_leftovers_removes_relay_and_game_routes(restart):
+def test_check_game_covers_a_server_reached_outside_the_tunnel(w, monkeypatch):
+    """Regression 2026-12-15: D2R's server was outside the listed ranges, so the game
+    stayed on a main network losing 17% while the tunnel sat on a clean backup."""
+    monkeypatch.setattr(w, "game_pids", lambda: {42})
+    w.games.update(set())
+    w.set_game(True, 100.0)
+    seen = ["  TCP    10.20.0.5:5000    136.66.40.191:443    ESTABLISHED    42\n", ""]
+    monkeypatch.setattr(
+        w, "run", lambda argv, change=True: seen.pop(0) if argv[0] == "netstat" else record(w, argv)
+    )
+    route = winnet.add_route_cmd("136.66.0.0/16", "pathswitch")
+    w.calls.clear()
+    w.check_game(101.0)
+    assert route not in w.calls  # rerouting the live connection would break it
+    w.check_game(102.0)
+    assert route in w.calls
+
+
+def record(w, argv):
+    w.calls.append(argv)
+    return ""
+
+
+def test_batch_runs_one_netsh_and_logs_what_failed(w, monkeypatch):
+    runs = []
+
+    def fake(argv, **kw):
+        runs.append((argv, kw["input"]))
+        return types.SimpleNamespace(stdout="netsh>Ok.\n\nnetsh>The object already exists.\n")
+
+    monkeypatch.setattr(watcher.subprocess, "run", fake)
+    w.dry = False
+    cmds = [winnet.add_route_cmd(p, "pathswitch") for p in ("192.0.2.0/24", "198.51.100.0/24")]
+    watcher.Watcher.batch(w, cmds)
+    watcher.Watcher.batch(w, [])
+    assert runs == [(["netsh"], winnet.netsh_script(cmds))]
+    assert "1 of 2 changes failed: The object already exists." in w.log_path.read_text("utf-8")
+    assert watcher.run_netsh(cmds) == ["The object already exists."]
+
+
+def test_a_wifi_metric_change_alone_is_not_logged(w, monkeypatch):
+    moved = [dataclasses.replace(p, metric=p.metric + 15) for p in w.paths]
+    monkeypatch.setattr(watcher.winnet, "usable_paths", lambda *a, **k: moved)
+    w.refresh_interfaces()
+    for p in w.probers.values():
+        p.stop.set()
+    assert w.paths == moved
+    assert not w.log_path.exists() or "networks:" not in w.log_path.read_text("utf-8")
+
+
+def test_startup_without_a_game_removes_what_a_crashed_run_left(restart):
     restart.dry = False
-    watcher.cleanup_leftovers(restart)
-    assert restart.calls == [
+    restart.routes = ROUTES_LEFT_ROUTED
+    watcher.startup(restart, 100.0)
+    changes = [c for c in restart.calls if "show" not in c]
+    c = restart.cfg
+    assert changes == [
         ["route", "delete", "203.0.113.7"],
-        *watcher.game_route_cmds(restart.cfg, on=False),
+        winnet.delete_route_cmd("198.51.100.0/24", "pathswitch"),
+        winnet.wg_allowed_ips_cmd(c.wg_exe, c.tunnel, c.peer_public_key, [c.tunnel_subnet]),
     ]
 
 
