@@ -246,9 +246,7 @@ def install(args: argparse.Namespace, report: dict) -> None:
     if not is_admin():
         raise PermissionError("needs an elevated prompt (task registration, Program Files)")
     existing = json.loads(DEFAULT_PATH.read_text("utf-8")) if DEFAULT_PATH.exists() else None
-    cfg = build_config(
-        existing, args.relay, args.peer, args.game, args.hotspot, args.refuse_ipv6
-    )
+    cfg = build_config(existing, args.relay, args.peer, args.game, args.hotspot, args.refuse_ipv6)
     DEFAULT_PATH.parent.mkdir(parents=True, exist_ok=True)
     DEFAULT_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
     report["steps"].append(f"config {DEFAULT_PATH}")
