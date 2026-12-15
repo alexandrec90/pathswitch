@@ -1,4 +1,5 @@
 import datetime as dt
+import io
 import json
 import socket
 
@@ -26,6 +27,29 @@ def test_login_sources_are_the_games_established_login_connections():
     assert got == ["2001:db8::5", "10.66.0.2"]
 
 
+def test_servers_outside_counts_game_servers_beside_the_tunnel():
+    text = (
+        "  TCP    192.168.0.2:1    198.51.100.9:443    ESTABLISHED    31968\n"
+        "  TCP    192.168.0.2:2    203.0.113.9:443    ESTABLISHED    31968\n"
+    )
+    ranges = ["198.51.100.0/24"]
+    text += INSIDE + OUTSIDE + OTHERS
+    assert login_check.servers_outside(text, {"31968"}, "10.66.0.2", ranges) == 1
+
+
+def test_google_ranges_reads_ipv4_and_fails_to_empty(monkeypatch):
+    doc = {"prefixes": [{"ipv4Prefix": "198.51.100.0/24"}, {"ipv6Prefix": "2001:db8::/32"}]}
+    body = io.BytesIO(json.dumps(doc).encode())
+    monkeypatch.setattr(login_check.urllib.request, "urlopen", lambda *a, **k: body)
+    assert login_check.google_ranges() == ["198.51.100.0/24"]
+
+    def offline(*a, **k):
+        raise OSError("offline")
+
+    monkeypatch.setattr(login_check.urllib.request, "urlopen", offline)
+    assert login_check.google_ranges() == []
+
+
 def test_connect_ms_measures_a_listener_and_fails_closed():
     with socket.create_server(("127.0.0.1", 0)) as srv:
         port = srv.getsockname()[1]
@@ -47,6 +71,7 @@ def report(tmp_path, monkeypatch, capsys, game):
     status = {"game": game, "time": dt.datetime.now().isoformat()}
     (tmp_path / "status.json").write_text(json.dumps(status), encoding="utf-8")
     monkeypatch.setattr(login_check, "STATE", tmp_path)
+    monkeypatch.setattr(login_check, "google_ranges", lambda: ["198.51.100.0/24"])
     monkeypatch.setattr(login_check, "connect_ms", lambda host, port: 120)
     monkeypatch.setattr(
         login_check, "_output", lambda *a: TASKS if a[0] == "tasklist" else OUTSIDE + INSIDE

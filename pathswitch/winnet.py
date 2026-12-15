@@ -9,8 +9,6 @@ default gateway is a candidate path, whatever it is: Ethernet, Wi-Fi, USB tether
 
 from __future__ import annotations
 
-import csv
-import io
 import ipaddress
 import re
 from dataclasses import dataclass
@@ -120,14 +118,17 @@ def usable_paths(
     return paths
 
 
-def parse_tasklist_pids(text: str, images: tuple[str, ...]) -> set[int]:
-    """PIDs of the named images from ``tasklist /FO CSV /NH`` (names case-insensitive)."""
-    want = {i.lower() for i in images}
-    pids: set[int] = set()
-    for row in csv.reader(io.StringIO(text)):
-        if len(row) >= 2 and row[0].lower() in want and row[1].strip().isdigit():
-            pids.add(int(row[1]))
-    return pids
+def netsh_script(cmds: list[list[str]]) -> str:
+    """Several netsh argvs as one script for netsh's standard input: one process for a
+    session's forty routes takes half a second, one each took 25 s while a game loaded."""
+    lines = [" ".join(f'"{a}"' if " " in a else a for a in argv[1:]) for argv in cmds]
+    return "\n".join([*lines, "bye", ""])
+
+
+def netsh_errors(output: str) -> list[str]:
+    """What netsh said beyond ``Ok.`` while running a script: its exit code is 1 anyway."""
+    said = (line.replace("netsh>", "").strip() for line in output.splitlines())
+    return [s for s in said if s and s != "Ok."]
 
 
 @dataclass(frozen=True)
