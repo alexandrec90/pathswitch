@@ -80,6 +80,15 @@ def test_build_config_adds_hotspots_once_keeping_existing():
     assert "hotspots" not in deploy.build_config(dict(BASE), None, None)
 
 
+def test_build_config_adds_refused_ipv6_ranges_once():
+    cfg = deploy.build_config(dict(BASE), None, None, None, None, ["2001:db8::/32"])
+    assert cfg["ipv6_refused"] == ["2001:db8::/32"]
+    again = deploy.build_config(cfg, None, None, None, None, ["2001:db8::/32"])
+    assert again["ipv6_refused"] == ["2001:db8::/32"]
+    with pytest.raises(ValueError, match="IPv6 ranges only"):
+        deploy.build_config(dict(BASE), None, None, None, None, ["198.51.100.0/24"])
+
+
 def test_build_config_refuses_incomplete():
     with pytest.raises(ValueError):
         deploy.build_config(None, "5.6.7.8", "K")
@@ -226,8 +235,10 @@ def test_register_task_raises_when_schtasks_fails(monkeypatch, tmp_path, step):
         deploy.register_task(tmp_path / "watcher.py")
 
 
-def ns(relay=None, peer=None, game=None, hotspot=None):
-    return argparse.Namespace(relay=relay, peer=peer, game=game, hotspot=hotspot)
+def ns(relay=None, peer=None, game=None, hotspot=None, refuse_ipv6=None):
+    return argparse.Namespace(
+        relay=relay, peer=peer, game=game, hotspot=hotspot, refuse_ipv6=refuse_ipv6
+    )
 
 
 @pytest.fixture

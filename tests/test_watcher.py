@@ -681,6 +681,45 @@ def test_startup_with_routes_but_no_game_does_not_adopt(restart):
     assert not restart.game_on and restart.override is None
 
 
+# Captured from `netsh interface ipv6 show route` with the route in place (2026-12-14).
+V6_REFUSED = "No       Manual    1    2001:db8::/32              52  pathswitch\n"
+V6_RANGE = "2001:db8::/32"
+
+
+def test_a_routed_session_refuses_the_games_ipv6_and_gives_it_back(w):
+    """Regression 2026-12-14: D2R's Battle.net login went over Ethernet's IPv6, outside
+    the tunnel, and dropped with Rogers in the middle of a routed session."""
+    w.cfg = dataclasses.replace(w.cfg, ipv6_refused=(V6_RANGE,))
+    w.tunnel.add(99.0, 50.0)
+    w.start_game({42}, now=100.0)
+    assert w.calls[-1] == winnet.refuse_ipv6_cmd(V6_RANGE, "pathswitch", on=True)
+    w.calls.clear()
+    w.set_game(False, now=200.0)
+    assert winnet.refuse_ipv6_cmd(V6_RANGE, "pathswitch", on=False) in w.calls
+
+
+def test_a_direct_session_leaves_ipv6_alone(w):
+    w.cfg = dataclasses.replace(w.cfg, ipv6_refused=(V6_RANGE,))
+    w.tunnel.add(99.0, 50.0)
+    w.health.last = STEADY
+    w.start_game({42}, now=100.0)
+    assert w.calls == []
+
+
+@pytest.mark.parametrize(("ipv6_routes", "adds"), [("", 1), (V6_REFUSED, 0)])
+def test_startup_refuses_ipv6_an_adopted_session_does_not_refuse_yet(restart, ipv6_routes, adds):
+    restart.cfg = dataclasses.replace(restart.cfg, ipv6_refused=(V6_RANGE,))
+    restart.routes, restart.pids = ROUTES_LEFT_ROUTED + ipv6_routes, {42}
+    watcher.startup(restart, 100.0)
+    refuse = winnet.refuse_ipv6_cmd(V6_RANGE, "pathswitch", on=True)
+    assert restart.calls.count(refuse) == adds
+
+
+def test_refuse_missing_ipv6_asks_windows_nothing_without_ranges(restart):
+    watcher.refuse_missing_ipv6(restart, 52)
+    assert restart.calls == []
+
+
 def test_cleanup_leftovers_removes_relay_and_game_routes(restart):
     restart.dry = False
     watcher.cleanup_leftovers(restart)

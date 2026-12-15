@@ -10,6 +10,8 @@ When a game starts, it goes direct (fastest, no failover) if the main network ha
 steady for half an hour, and through the relay otherwise. While a routed session runs:
   * the game's server ranges are routed into the tunnel (nothing else ever is), provided
     the tunnel answers; on a network that blocks it the game is left on the direct path;
+  * its servers' IPv6 ranges (config ``ipv6_refused``) are made unreachable, so the game
+    uses IPv4 and no connection of it goes around the tunnel (winnet.refuse_ipv6_cmd);
   * the relay is probed over every network four times a second with UDP to its
     WireGuard port (pathswitch.udpprobe; ICMP is throttled on some links and lies), and
     pathswitch.pathquality decides which one carries the tunnel;
@@ -118,14 +120,17 @@ def describe(paths: list[winnet.NetPath]) -> str:
 
 
 def game_route_cmds(cfg: Config, on: bool) -> list[list[str]]:
-    """Commands putting the game's ranges into the tunnel, or taking them back out."""
+    """Commands putting the game's ranges into the tunnel and refusing its IPv6 ranges,
+    which would go around it, or undoing both."""
     prefixes = list(cfg.game_prefixes)
     allowed = [cfg.tunnel_subnet, *prefixes] if on else [cfg.tunnel_subnet]
     route = winnet.add_route_cmd if on else winnet.delete_route_cmd
     routes = [route(p, cfg.tunnel) for p in prefixes]
     wg = winnet.wg_allowed_ips_cmd(cfg.wg_exe, cfg.tunnel, cfg.peer_public_key, allowed)
-    # In: WireGuard accepts the ranges before Windows sends them. Out: the reverse.
-    return [wg, *routes] if on else [*routes, wg]
+    v6 = [winnet.refuse_ipv6_cmd(p, cfg.tunnel, on) for p in cfg.ipv6_refused]
+    # In: WireGuard accepts the ranges before Windows sends them, and IPv6 is refused once
+    # IPv4 has its way through. Out: the reverse.
+    return [wg, *routes, *v6] if on else [*v6, *routes, wg]
 
 
 def append_stats(
@@ -462,6 +467,7 @@ def startup(w: Watcher, now: float) -> None:
         if relay_route is not None and name:
             w.override = (name, relay_route.target)
             w.selector.current = name
+        refuse_missing_ipv6(w, tunnel_idx)
         w.log(
             f"adopted running routed game session (pid {sorted(pids)}, "
             f"path {w.selector.current or 'primary'})"
@@ -474,6 +480,19 @@ def startup(w: Watcher, now: float) -> None:
             f"game already running (pid {sorted(w.games.preexisting)}): left alone; "
             "routing applies from the next launch"
         )
+
+
+def refuse_missing_ipv6(w: Watcher, tunnel_idx: int) -> None:
+    """Refuse the IPv6 ranges an adopted session does not refuse yet: the watcher that
+    started it may have been a version, or a config, without them."""
+    if not w.cfg.ipv6_refused:
+        return
+    routes = winnet.parse_netsh_routes(
+        w.run(["netsh", "interface", "ipv6", "show", "route"], change=False)
+    )
+    for p in w.cfg.ipv6_refused:
+        if winnet.find_route(routes, p, tunnel_idx) is None:
+            w.run(winnet.refuse_ipv6_cmd(p, w.cfg.tunnel, on=True))
 
 
 def cleanup_leftovers(w: Watcher) -> None:

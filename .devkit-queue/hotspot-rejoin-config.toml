@@ -1,9 +1,0 @@
-when = "merged"
-on = "DESKTOP-ML5F3PJ"
-agent = """
-pathswitch now rejoins the owner's phone hotspot when the PC's Wi-Fi is idle and the hotspot is in range (`pathswitch/hotspot.py`), but only for hotspots listed under `hotspots` in C:\\ProgramData\\pathswitch\\config.json, and that list is empty on this PC. Add the owner's phone hotspot to it.
-
-1. Find the hotspot's saved Wi-Fi profile name. It is the network that carried the game as the Wi-Fi backup on 2026-12-13 and early 2026-12-14: C:\\ProgramData\\netlog\\pathswitch.log has `networks: ... Wi-Fi <ip> via <gateway>` lines from then, and the Microsoft-Windows-WLAN-AutoConfig/Operational event log (event 8001, "connected") names its SSID. It must also appear in `netsh wlan show profiles`. Do not guess between candidates: if more than one fits, stop and write which ones to logs/fix-blocked.md.
-2. Once the installed copy is this tip (C:\\Program Files\\pathswitch\\VERSION matches; devkit's deploy runs `scripts/deploy.py` after a merge), run from this checkout in an elevated prompt: `python scripts/deploy.py --hotspot "<profile name>"`. That writes the name to config.json, sets the policy that keeps Wi-Fi up beside Ethernet (fMinimizeConnections=0), and restarts the watcher. logs/deploy.json says whether it worked.
-3. Finished looks like: config.json has `"hotspots": ["<profile name>"]`, `reg query HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WcmSvc\\GroupPolicy /v fMinimizeConnections` shows 0x0, and `python checks/hotspot_check.py report` prints `hotspots_listed = 1` and `watcher_crashes = 0`.
-"""
