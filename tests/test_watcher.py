@@ -700,13 +700,14 @@ def test_startup_adopts_a_session_on_the_primary_path(restart):
 
 def test_startup_takes_over_a_running_game_without_cutting_it(restart, monkeypatch):
     """Its live server's range waits; the rest goes into the tunnel at the first check."""
-    games = {"Game.exe": ("192.0.2.0/24", "198.51.100.0/24")}
+    # A public range: connections to documentation addresses are not counted as servers.
+    games = {"Game.exe": ("136.66.0.0/16", "198.51.100.0/24")}
     restart.cfg = restart.cover.cfg = dataclasses.replace(restart.cfg, games=games)
     restart.pids = {42}
     monkeypatch.setattr(watcher, "tunnel_answers", lambda w: True)
     watcher.startup(restart, 100.0)
     assert restart.game_on and restart.session == launchmode.RELAY
-    live = "  TCP    10.20.0.5:5000    192.0.2.9:443    ESTABLISHED    42\n"
+    live = "  TCP    10.20.0.5:5000    136.66.40.191:443    ESTABLISHED    42\n"
     monkeypatch.setattr(
         restart, "run", lambda argv, change=True: live if argv[0] == "netstat" else ""
     )
