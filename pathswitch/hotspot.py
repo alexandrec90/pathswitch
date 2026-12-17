@@ -112,22 +112,40 @@ class LastResort:
         backup. Call it at every refresh, so it knows how long the main network was down."""
         if main_ok != self.main_ok:
             self.main_ok, self.since = main_ok, now
-        lasted = now - self.since
         for adapter, wlan in wlans.items():
             seen = visible.get(adapter, set())
             own = next((h for h in self.hotspots if h in seen), None)
+            cmd = None
             if wlan.ssid in self.names:
-                if own is not None and now >= self.next_try:
-                    self.next_try = now + RETRY_S
-                    return connect_cmd(adapter, own)
-                if main_ok and lasted >= BACK_S:
-                    return disconnect_cmd(adapter)
-            elif wlan.state == IDLE and own is None and needed and not main_ok:
-                spare = next((n for n in self.names if n in seen), None)
-                if spare is not None and lasted >= DOWN_S and now >= self.next_try:
-                    self.next_try = now + RETRY_S
-                    return connect_cmd(adapter, spare)
+                cmd = self._leave(now, adapter, own)
+            elif wlan.state == IDLE and own is None and needed:
+                cmd = self._join(now, adapter, seen)
+            if cmd is not None:
+                return cmd
         return None
+
+    def _leave(self, now: float, adapter: str, own: str | None) -> list[str] | None:
+        """Off a last-resort network: to the owner's hotspot ``own`` at once, or to
+        nothing once the main network has held for ``BACK_S``."""
+        if own is not None and (cmd := self._connect(now, adapter, own)):
+            return cmd
+        if self.main_ok and now - self.since >= BACK_S:
+            return disconnect_cmd(adapter)
+        return None
+
+    def _join(self, now: float, adapter: str, seen: set[str]) -> list[str] | None:
+        """Onto a last-resort network in range, once the main one was down ``DOWN_S``."""
+        spare = next((n for n in self.names if n in seen), None)
+        if spare is None or self.main_ok or now - self.since < DOWN_S:
+            return None
+        return self._connect(now, adapter, spare)
+
+    def _connect(self, now: float, adapter: str, profile: str) -> list[str] | None:
+        """argv joining ``profile``, or None within ``RETRY_S`` of the last try."""
+        if now < self.next_try:
+            return None
+        self.next_try = now + RETRY_S
+        return connect_cmd(adapter, profile)
 
 
 class Rejoiner:
