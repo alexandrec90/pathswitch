@@ -206,6 +206,18 @@ def test_last_resort_is_dropped_once_the_main_network_has_held_a_minute():
     assert first(ON_NEIGHBOUR, ALONE, main_ok=False) is None
 
 
+def test_last_resort_waits_between_tries_and_still_drops_the_spare_meanwhile():
+    last = hotspot.LastResort((NEIGHBOUR,), (PHONE,))
+    to_phone = hotspot.connect_cmd("Wi-Fi", PHONE)
+    assert last.decide(0.0, ON_NEIGHBOUR, BOTH, True, True) == to_phone
+    assert last.decide(hotspot.RETRY_S - 1, ON_NEIGHBOUR, BOTH, False, True) is None
+    assert last.decide(hotspot.RETRY_S, ON_NEIGHBOUR, BOTH, False, True) == to_phone
+    last.since, last.next_try = 0.0, 1e9
+    assert last.decide(1e6, ON_NEIGHBOUR, BOTH, True, True) is None, "only just back"
+    later = 1e6 + hotspot.BACK_S
+    assert last.decide(later, ON_NEIGHBOUR, BOTH, True, True) == hotspot.disconnect_cmd("Wi-Fi")
+
+
 def test_last_resort_never_touches_another_network():
     assert first({"Wi-Fi": Wlan("connected", "Hotel Guest")}, BOTH, main_ok=True) is None
 
