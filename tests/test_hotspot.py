@@ -167,6 +167,60 @@ def test_second_idle_adapter_is_used_when_the_first_is_busy():
     assert rj("Spare Phone").choose(0.0, wlans, visible, True) == ("Wi-Fi 2", "Spare Phone")
 
 
+# ---- last resort: the neighbour's network (2026-12-16) ----
+
+NEIGHBOUR = "Neighbour"
+ALONE = {"Wi-Fi": {NEIGHBOUR}}
+BOTH = {"Wi-Fi": {NEIGHBOUR, PHONE}}
+ON_NEIGHBOUR = {"Wi-Fi": Wlan("connected", NEIGHBOUR)}
+
+
+def first(wlans, visible, main_ok, needed=True, until=300):
+    """(time, argv) of the first command over ``until`` seconds of the same situation."""
+    last = hotspot.LastResort((NEIGHBOUR,), (PHONE,))
+    for t in range(0, until, 5):
+        if cmd := last.decide(float(t), wlans, visible, main_ok, needed):
+            return t, cmd
+    return None
+
+
+def test_last_resort_is_joined_when_nothing_else_is_left():
+    assert first(IDLE, ALONE, main_ok=False) == (5, hotspot.connect_cmd("Wi-Fi", NEIGHBOUR))
+
+
+@pytest.mark.parametrize(
+    ("visible", "main_ok", "needed"),
+    [(ALONE, True, True), (BOTH, False, True), (ALONE, False, False), ({}, False, True)],
+    ids=["main network answers", "own phone in range", "not playing", "out of range"],
+)
+def test_last_resort_is_left_alone_otherwise(visible, main_ok, needed):
+    assert first(IDLE, visible, main_ok, needed) is None
+
+
+def test_last_resort_is_left_for_the_owners_phone_at_once():
+    assert first(ON_NEIGHBOUR, BOTH, main_ok=False) == (0, hotspot.connect_cmd("Wi-Fi", PHONE))
+
+
+def test_last_resort_is_dropped_once_the_main_network_has_held_a_minute():
+    assert first(ON_NEIGHBOUR, ALONE, main_ok=True) == (60, hotspot.disconnect_cmd("Wi-Fi"))
+    assert first(ON_NEIGHBOUR, ALONE, main_ok=False) is None
+
+
+def test_last_resort_never_touches_another_network():
+    assert first({"Wi-Fi": Wlan("connected", "Hotel Guest")}, BOTH, main_ok=True) is None
+
+
+def test_disconnect_cmd_names_the_adapter():
+    assert hotspot.disconnect_cmd("Wi-Fi 2") == ["netsh", "wlan", "disconnect", "interface=Wi-Fi 2"]
+
+
+def test_config_last_resort():
+    assert parse_config(dict(GOOD)).last_resort == ()
+    assert parse_config({**GOOD, "last_resort": [NEIGHBOUR]}).last_resort == (NEIGHBOUR,)
+    with pytest.raises(ValueError, match="either in hotspots or in last_resort"):
+        parse_config({**GOOD, "hotspots": [PHONE], "last_resort": [PHONE]})
+
+
 GOOD = {"relay": "203.0.113.7", "peer_public_key": "K=", "games": {"Game.exe": ["198.51.100.0/24"]}}
 
 

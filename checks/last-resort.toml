@@ -1,0 +1,28 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`):
+# written from the owner's request, run by a checker that never saw the fix, and measured
+# again on every health run once it passes.
+#
+# It looks at which Wi-Fi network Windows is on (`netsh wlan`), against the networks the
+# owner lists in C:\ProgramData\pathswitch\config.json as a last resort ("last_resort").
+
+request = "BELL510 is totally unreliable. I don't own it. It's a neighbor's who shared it with me. It shouldn't connect to that unless absolutely necessary."
+symptom = "On 2026-12-16 the PC's Wi-Fi sat on the neighbor's BELL510 and pathswitch sent D2R over it, while the main network answered and the owner's own phone hotspot was on at 97% signal beside the PC."
+asked = "2026-12-16"
+on = "DESKTOP-ML5F3PJ"
+
+run = [
+  '"{python}" "{checkout}\checks\last_resort_check.py" report',
+]
+
+# The networks the owner wants kept for emergencies are known to the watcher.
+[measure.last_resort_listed]
+min = 1
+
+# Windows joins one of them by itself. 0 or 1.
+[measure.joins_automatically]
+max = 0
+
+# Wi-Fi is on one of them, and still is two minutes later, although the main network
+# answers or the owner's own hotspot is in range. 0 or 1.
+[measure.used_needlessly]
+max = 0

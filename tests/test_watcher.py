@@ -615,6 +615,30 @@ def test_rejoin_obeys_the_off_switch_and_the_budget(hw):
     assert len(joins(hw)) == 1
 
 
+@pytest.mark.parametrize(("main_ok", "joined"), [(False, 1), (True, 0)])
+def test_the_neighbours_network_is_joined_only_with_the_main_one_down(
+    hw, monkeypatch, main_ok, joined
+):
+    hw.cfg = dataclasses.replace(hw.cfg, hotspots=(), last_resort=("Neighbour",))
+    hw.rejoiner = watcher.hotspot.Rejoiner(())
+    hw.last_resort = watcher.hotspot.LastResort(("Neighbour",), ())
+    hw.game_on = True
+    monkeypatch.setattr(watcher, "main_answers", lambda *a: main_ok)
+    for t in (0.0, 5.0, 10.0):
+        hw.rejoin_hotspot(t)
+    assert joins(hw) == [watcher.hotspot.connect_cmd("Wi-Fi", "Neighbour")] * joined
+
+
+def test_main_answers_ignores_wifi_and_old_replies(w):
+    window = watcher.PathWindow(30.0)
+    w.probers["Phone"] = types.SimpleNamespace(window=window)
+    window.add(100.0, 9.0)
+    assert not watcher.main_answers(w, {"Phone"}, 101.0)
+    w.probers["Hotel"] = types.SimpleNamespace(window=window)
+    assert watcher.main_answers(w, {"Phone"}, 101.0)
+    assert not watcher.main_answers(w, {"Phone"}, 106.0)
+
+
 def test_rejoin_without_hotspots_listed_runs_nothing(w):
     w.rejoin_hotspot(0.0)
     assert w.calls == []

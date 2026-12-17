@@ -193,6 +193,7 @@ class Watcher:
         self.health = launchmode.Health()
         self.session: str | None = None  # launchmode.DIRECT or RELAY while a game runs
         self.rejoiner = hotspot.Rejoiner(cfg.hotspots)
+        self.last_resort = hotspot.LastResort(cfg.last_resort, cfg.hotspots)
         learned = STATE_DIR / "learned.json"
         self.cover = Coverage(
             cfg, lambda argv: self.run(argv), lambda cmds: self.batch(cmds), self.log, learned
@@ -278,23 +279,25 @@ class Watcher:
     def rejoin_hotspot(self, now: float) -> None:
         """Join a listed hotspot in range when Wi-Fi sits idle (pathswitch.hotspot). A
         hotspot switched off or left behind is the normal case and costs one netsh call."""
-        if not self.cfg.hotspots:
+        if not (self.cfg.hotspots or self.cfg.last_resort):
             return
         wlans = hotspot.parse_interfaces(
             self.run(["netsh", "wlan", "show", "interfaces"], change=False)
         )
-        idle = any(w.state == hotspot.IDLE for w in wlans.values())
-        visible = (
-            hotspot.parse_networks(self.run(["netsh", "wlan", "show", "networks"], change=False))
-            if idle
-            else {}
-        )
+        visible: dict[str, set[str]] = {}
+        if any(w.state == hotspot.IDLE or w.ssid in self.cfg.last_resort for w in wlans.values()):
+            scan = self.run(["netsh", "wlan", "show", "networks"], change=False)
+            visible = hotspot.parse_networks(scan)
         allowed = self.guard.enabled and self.guard.budget is None
         pick = self.rejoiner.choose(now, wlans, visible, allowed)
         if pick is not None:
             adapter, name = pick
             self.log(f"HOTSPOT: joining {name} on {adapter} (in range, {adapter} idle)")
             self.run(hotspot.connect_cmd(adapter, name))
+        ok = main_answers(self, set(wlans), now)
+        if cmd := self.last_resort.decide(now, wlans, visible, ok, allowed and self.game_on):
+            self.log("LAST RESORT: " + " ".join(cmd[2:]))
+            self.run(cmd)
 
     def game_pids(self) -> set[int]:
         return processes.matching(processes.snapshot(), self.cfg.game_images)
@@ -463,6 +466,14 @@ class Watcher:
             if self.game_on:
                 self.set_game(False, time.monotonic())
             self.log("stop")
+
+
+def main_answers(w: Watcher, wlans: set[str], now: float) -> bool:
+    """Whether any network other than the Wi-Fi adapters ``wlans`` is answering."""
+    probers = [w.probers[p.name] for p in w.paths if p.name in w.probers and p.name not in wlans]
+    with w.lock:
+        replies = [p.window.last_ok for p in probers if p.window.last_ok is not None]
+    return any(now - last <= w.policy.alive_s for last in replies)
 
 
 # ---- recovery from an earlier run: its own job, kept out of the running Watcher ----

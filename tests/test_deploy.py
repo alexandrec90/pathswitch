@@ -235,10 +235,9 @@ def test_register_task_raises_when_schtasks_fails(monkeypatch, tmp_path, step):
         deploy.register_task(tmp_path / "watcher.py")
 
 
-def ns(relay=None, peer=None, game=None, hotspot=None, refuse_ipv6=None):
-    return argparse.Namespace(
-        relay=relay, peer=peer, game=game, hotspot=hotspot, refuse_ipv6=refuse_ipv6
-    )
+def ns(**given):
+    flags = ("relay", "peer", "game", "hotspot", "refuse_ipv6", "last_resort")
+    return argparse.Namespace(**{**dict.fromkeys(flags), **given})
 
 
 @pytest.fixture
@@ -305,6 +304,24 @@ def test_install_writes_hotspots_to_the_config(target, monkeypatch):
         {"steps": []},
     )
     assert json.loads(deploy.DEFAULT_PATH.read_text("utf-8"))["hotspots"] == ["My Phone"]
+
+
+def test_install_keeps_a_last_resort_from_being_joined_by_windows(target, monkeypatch):
+    """Windows had joined the neighbour's network by itself (2026-12-16)."""
+    monkeypatch.setattr(deploy, "is_admin", lambda: True)
+    flags = ns(relay="5.6.7.8", peer="K", game=["Game.exe=198.51.100.0/24"])
+    flags.last_resort = ["Neighbour"]
+    deploy.install(flags, {"steps": []})
+    assert json.loads(deploy.DEFAULT_PATH.read_text("utf-8"))["last_resort"] == ["Neighbour"]
+    assert deploy.manual_join_cmd("Neighbour") in target.calls
+    assert deploy.manual_join_cmd("Neighbour")[-2:] == ["name=Neighbour", "connectionmode=manual"]
+
+
+def test_add_names_appends_each_missing_name_once():
+    data = {"k": ["a"]}
+    deploy.add_names(data, "k", ["b", "a", " b "])
+    deploy.add_names(data, "other", None)
+    assert data == {"k": ["a", "b"]}
 
 
 def test_main_installs_when_only_a_hotspot_is_given(target, monkeypatch):
