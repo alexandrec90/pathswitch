@@ -14,8 +14,8 @@ ranges ever enter the tunnel, plus any server learned while playing (pathswitch/
 which also says what the range name "google-cloud" stands for).
 ``backup_daily_mb`` and ``backup_monthly_mb`` cap what backup networks may carry (0 never
 uses a backup). ``ipv6_managed`` lists the adapters whose IPv6 is kept off unless their network needs it (default ["Wi-Fi"]; [] leaves IPv6 alone).
-``launch`` is "auto" (default: a game goes direct when the main network has been steady)
-or "relay" (always through the relay). ``hotspots`` lists saved Wi-Fi profiles (the phone
+``launch`` is "relay" (default: every game can change network while it runs) or "auto" (a
+game goes direct when the main network has been steady, and stays there). ``hotspots`` lists saved Wi-Fi profiles (the phone
 hotspot) that idle Wi-Fi rejoins whenever one is in range (pathswitch/hotspot.py; default
 []: none). ``ipv6_refused`` lists the games' IPv6 server ranges, which a routed session
 makes unreachable so the game uses the IPv4 the tunnel carries (winnet.refuse_ipv6_cmd;
@@ -55,9 +55,9 @@ class Config:
     backup_monthly_mb: int = 3000
     # Adapters whose IPv6 is unbound unless their network needs it (pathswitch/ipv6switch.py).
     ipv6_managed: tuple[str, ...] = ("Wi-Fi",)
-    # How a game session starts (pathswitch/launchmode.py): "auto" goes direct when the
-    # main network has been steady, "relay" always routes through the relay.
-    launch: str = "auto"
+    # How a game session starts (pathswitch/launchmode.py): "relay" always routes through
+    # the relay, "auto" goes direct, without failover, when the main network looks steady.
+    launch: str = "relay"
     # Saved Wi-Fi profiles an idle Wi-Fi adapter rejoins when in range (pathswitch/hotspot.py).
     hotspots: tuple[str, ...] = ()
     # IPv6 ranges a routed session refuses, so the game stays inside the IPv4 tunnel.

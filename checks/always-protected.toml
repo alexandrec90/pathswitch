@@ -1,0 +1,25 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`):
+# written from the owner's request, run by a checker that never saw the fix, and measured
+# again on every health run once it passes.
+#
+# It reads the watcher's log (C:\ProgramData\netlog\pathswitch.log), where each game launch
+# is logged with the path chosen for the whole session. A session launched "direct" stays
+# on the main network until the game closes, whatever happens to it.
+
+request = "Rogers is unusable with d2r. Hotspot is turned on but it's not using it. The whole point of this system is to do this automatically! It's still not working. Hotspot is turned on. Connection is awful."
+symptom = "On 2026-12-15 16:06 and 2026-12-16 20:11 Rogers looked steady for half an hour, so D2R was launched direct: the whole session stayed on Rogers (45 ms, spikes to 170) beside a Wi-Fi backup at 8 ms, with no failover."
+asked = "2026-12-16"
+on = "DESKTOP-ML5F3PJ"
+case = "launches"
+
+run = [
+  '"{python}" "{checkout}\checks\launch_check.py" report C:\ProgramData\netlog --days 1',
+]
+
+# Games launched in the last day. Only the owner's own play brings one about.
+[measure.launches]
+min = 1
+
+# Of those, sent direct, with no way to leave the main network.
+[measure.direct_launches]
+max = 0

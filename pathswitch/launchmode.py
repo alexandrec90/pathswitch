@@ -6,7 +6,9 @@ The relay costs about 20 ms on every packet: it sits in Montreal, off the straig
 the game's servers (2026-12-13: 31-36 ms direct, 55 ms through it). What it buys is
 failover. Moving a game that is already connected between the direct path and the relay
 changes the address its server sees and disconnects it, so the choice is made once, when
-the game starts:
+the game starts. By default it is always the relay. Until 2026-12-16 it was ``auto``, and
+twice that stranded D2R on a main network that had looked steady (45 ms, spikes to 170)
+beside a backup at 8 ms, which through the relay is also the faster way. In ``auto``:
 
   * **direct** when the main network has been steady for the last half hour: the fastest
     route, with no failover for that session;
