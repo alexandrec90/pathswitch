@@ -17,7 +17,8 @@ uses a backup). ``ipv6_managed`` lists the adapters whose IPv6 is kept off unles
 ``launch`` is "relay" (default: every game can change network while it runs) or "auto" (a
 game goes direct when the main network has been steady, and stays there). ``hotspots`` lists saved Wi-Fi profiles (the phone
 hotspot) that idle Wi-Fi rejoins whenever one is in range (pathswitch/hotspot.py; default
-[]: none). ``ipv6_refused`` lists the games' IPv6 server ranges, which a routed session
+[]: none). ``last_resort`` lists those used only in an emergency (default []: none).
+``ipv6_refused`` lists the games' IPv6 server ranges, which a routed session
 makes unreachable so the game uses the IPv4 the tunnel carries (winnet.refuse_ipv6_cmd;
 default []: none).
 Stdlib only (see pathquality.py).
@@ -60,6 +61,9 @@ class Config:
     launch: str = "relay"
     # Saved Wi-Fi profiles an idle Wi-Fi adapter rejoins when in range (pathswitch/hotspot.py).
     hotspots: tuple[str, ...] = ()
+    # Saved Wi-Fi profiles joined only when the main network is down during a game and no
+    # hotspot is in range, and left again after (pathswitch/hotspot.py).
+    last_resort: tuple[str, ...] = ()
     # IPv6 ranges a routed session refuses, so the game stays inside the IPv4 tunnel.
     ipv6_refused: tuple[str, ...] = ()
 
@@ -127,6 +131,10 @@ def parse_config(data: object) -> Config:
     managed = kwargs.get("ipv6_managed", list(Config.ipv6_managed))
     kwargs["ipv6_managed"] = _parse_names("ipv6_managed", "adapter", managed)
     kwargs["hotspots"] = _parse_names("hotspots", "Wi-Fi profile", kwargs.get("hotspots", []))
+    last = _parse_names("last_resort", "Wi-Fi profile", kwargs.get("last_resort", []))
+    if both := set(last) & set(kwargs["hotspots"]):
+        raise ValueError(f"a network is either in hotspots or in last_resort: {sorted(both)}")
+    kwargs["last_resort"] = last
     refused = _parse_names("ipv6_refused", "IPv6 range", kwargs.get("ipv6_refused", []))
     for p in refused:
         if ipaddress.ip_network(p, strict=True).version != 6:

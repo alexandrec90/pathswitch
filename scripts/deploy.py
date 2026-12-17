@@ -13,6 +13,7 @@ Status line on the terminal; details in logs/deploy.json.
 
     python scripts/deploy.py --relay 203.0.113.7 --peer <key> --game Game.exe=198.51.100.0/24
     python scripts/deploy.py --hotspot "My Phone"   # a saved Wi-Fi profile to rejoin
+    python scripts/deploy.py --last-resort "Neighbour"   # joined only in an emergency
     python scripts/deploy.py --refuse-ipv6 2001:db8::/32   # a game's IPv6 servers
     python scripts/deploy.py            # redeploy code, keep the existing config
 """
@@ -173,12 +174,22 @@ def build_config(
             merged[image] = prefixes
         data["games"] = merged
     for key, added in (("hotspots", hotspots), ("ipv6_refused", ipv6_refused)):
-        if added:
-            names = list(data.get(key) or [])
-            names += [n for n in dict.fromkeys(a.strip() for a in added) if n and n not in names]
-            data[key] = names
+        add_names(data, key, added)
     parse_config(data)  # raises ValueError when incomplete or invalid
     return data
+
+
+def add_names(data: dict, key: str, added: list[str] | None) -> None:
+    """Append to the list ``data[key]`` the names it lacks, each once."""
+    if added:
+        names = list(data.get(key) or [])
+        names += [n for n in dict.fromkeys(a.strip() for a in added) if n and n not in names]
+        data[key] = names
+
+
+def manual_join_cmd(profile: str) -> list[str]:
+    """netsh argv: Windows no longer joins this saved Wi-Fi network by itself."""
+    return ["netsh", "wlan", "set", "profileparameter", f"name={profile}", "connectionmode=manual"]
 
 
 def source_files(root: Path) -> list[Path]:
@@ -220,12 +231,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--game", action="append", help="IMAGE=PREFIX[,PREFIX...], repeatable")
     ap.add_argument("--hotspot", action="append", help="saved Wi-Fi profile to rejoin, repeatable")
     ap.add_argument("--refuse-ipv6", action="append", help="a game's IPv6 range, repeatable")
+    ap.add_argument("--last-resort", action="append", help="Wi-Fi profile for emergencies only")
     args = ap.parse_args(argv)
     stamp = INSTALL_DIR / "VERSION"
     want = source_hash(ROOT)
     report: dict = {"ok": False, "steps": [], "version": want}
-    flags = bool(args.relay or args.peer or args.game or args.hotspot or args.refuse_ipv6)
-    if not flags and stamp.exists() and stamp.read_text("utf-8").strip() == want:
+    if not any(vars(args).values()) and stamp.exists() and stamp.read_text("utf-8").strip() == want:
         report["ok"] = True
         report["steps"].append("already installed; nothing to do")
     else:
@@ -247,9 +258,15 @@ def install(args: argparse.Namespace, report: dict) -> None:
         raise PermissionError("needs an elevated prompt (task registration, Program Files)")
     existing = json.loads(DEFAULT_PATH.read_text("utf-8")) if DEFAULT_PATH.exists() else None
     cfg = build_config(existing, args.relay, args.peer, args.game, args.hotspot, args.refuse_ipv6)
+    add_names(cfg, "last_resort", args.last_resort)
+    parse_config(cfg)
     DEFAULT_PATH.parent.mkdir(parents=True, exist_ok=True)
     DEFAULT_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
     report["steps"].append(f"config {DEFAULT_PATH}")
+    for name in cfg.get("last_resort", []):
+        manual = _run(manual_join_cmd(name)).returncode == 0
+        result = "Windows no longer joins it by itself" if manual else "no saved profile"
+        report["steps"].append(f"{name}: {result}")
 
     r = _run(simultaneous_connections_cmd())
     if r.returncode != 0:
