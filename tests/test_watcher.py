@@ -469,6 +469,7 @@ SPIKY = launchmode.Assessment(1800.0, 1, 50.0)
 
 
 def test_steady_main_network_launches_direct_and_routes_nothing(w):
+    w.cfg = dataclasses.replace(w.cfg, launch="auto")
     w.games.update(set())
     w.tunnel.add(99.0, 50.0)
     w.health.last = STEADY
@@ -491,8 +492,8 @@ def test_spiky_main_network_launches_through_the_relay(w):
     assert "LAUNCH relay" in w.log_path.read_text(encoding="utf-8")
 
 
-def test_relay_launch_mode_never_goes_direct(w):
-    w.cfg = watcher.Config(**{**w.cfg.__dict__, "launch": "relay"})
+def test_a_steady_main_network_is_protected_too_by_default(w):
+    """Regression 2026-12-16: launched direct, D2R sat on Rogers beside a better Wi-Fi."""
     w.tunnel.add(99.0, 50.0)
     w.health.last = STEADY
     w.start_game({42}, now=100.0)
@@ -673,8 +674,46 @@ def test_startup_adopts_a_session_on_the_primary_path(restart):
     assert restart.game_on and restart.override is None and restart.selector.current is None
 
 
-def test_startup_leaves_a_running_game_alone_without_its_routes(restart):
+def test_startup_takes_over_a_running_game_without_cutting_it(restart, monkeypatch):
+    """Its live server's range waits; the rest goes into the tunnel at the first check."""
+    games = {"Game.exe": ("192.0.2.0/24", "198.51.100.0/24")}
+    restart.cfg = restart.cover.cfg = dataclasses.replace(restart.cfg, games=games)
     restart.pids = {42}
+    monkeypatch.setattr(watcher, "tunnel_answers", lambda w: True)
+    watcher.startup(restart, 100.0)
+    assert restart.game_on and restart.session == launchmode.RELAY
+    live = "  TCP    10.20.0.5:5000    192.0.2.9:443    ESTABLISHED    42\n"
+    monkeypatch.setattr(
+        restart, "run", lambda argv, change=True: live if argv[0] == "netstat" else ""
+    )
+    restart.check_game(101.0)
+    assert restart.cover.routed == ["198.51.100.0/24"]
+
+
+def test_startup_takes_nothing_over_while_switched_off(restart, monkeypatch):
+    restart.pids = {42}
+    monkeypatch.setattr(watcher, "tunnel_answers", lambda w: True)
+    monkeypatch.setattr(restart.guard, "read_switch", lambda: False)
+    watcher.startup(restart, 100.0)
+    assert not restart.game_on
+
+
+def test_tunnel_answers_reads_the_tunnels_last_reply(w):
+    assert watcher.tunnel_answers(w, wait_s=0.0) is False
+    w.tunnel.add(time.monotonic(), 50.0)
+    assert watcher.tunnel_answers(w, wait_s=0.0) is True
+
+
+def test_take_over_refuses_the_games_ipv6(w):
+    w.cfg = w.cover.cfg = dataclasses.replace(w.cfg, ipv6_refused=(V6_RANGE,))
+    watcher.take_over(w, {42})
+    assert w.calls == [winnet.refuse_ipv6_cmd(V6_RANGE, "pathswitch", on=True)]
+    assert w.games.update({42}) is True
+
+
+def test_startup_leaves_a_running_game_alone_while_the_tunnel_is_dead(restart, monkeypatch):
+    restart.pids = {42}
+    monkeypatch.setattr(watcher, "tunnel_answers", lambda w: False)
     watcher.startup(restart, 100.0)
     assert not restart.game_on and restart.session is None
     assert restart.games.preexisting == {42}
@@ -707,7 +746,7 @@ def test_a_routed_session_refuses_the_games_ipv6_and_gives_it_back(w):
 
 
 def test_a_direct_session_leaves_ipv6_alone(w):
-    w.cfg = w.cover.cfg = dataclasses.replace(w.cfg, ipv6_refused=(V6_RANGE,))
+    w.cfg = w.cover.cfg = dataclasses.replace(w.cfg, ipv6_refused=(V6_RANGE,), launch="auto")
     w.tunnel.add(99.0, 50.0)
     w.health.last = STEADY
     w.start_game({42}, now=100.0)

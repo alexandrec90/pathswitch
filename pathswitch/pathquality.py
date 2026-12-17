@@ -50,7 +50,8 @@ class Policy:
     loss_ms_per_pct: float = 20.0
     outage_s: float = 2.0
     alive_s: float = 5.0
-    switch_margin_ms: float = 50.0
+    # 50 until 2026-12-16: Rogers at 56 beside Wi-Fi at 12 kept the game on Rogers.
+    switch_margin_ms: float = 25.0
     switch_ratio: float = 0.6
     switch_hold_s: float = 20.0
     return_margin_ms: float = 15.0

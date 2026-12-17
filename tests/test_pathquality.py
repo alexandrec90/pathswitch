@@ -119,6 +119,12 @@ def test_outage_with_dead_primary_picks_best_live_backup():
 # ---- quality ----
 
 
+def test_a_steady_main_network_is_left_for_a_much_faster_one():
+    """Regression 2026-12-16: Rogers at 56 ms, Wi-Fi at 12, and the game stayed on Rogers."""
+    res = run(Selector(P), 0, 200, {"Ethernet": live(56), "Wi-Fi": live(12)}, "Ethernet")
+    assert res is not None and res[1] == "Wi-Fi"
+
+
 def test_small_difference_never_switches():
     sel = Selector(P)
     assert run(sel, 0, 600, {"Ethernet": live(80), "Wi-Fi": live(60)}, "Ethernet") is None

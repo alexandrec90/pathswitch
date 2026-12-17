@@ -80,8 +80,8 @@ def test_parse_config_defaults_and_games():
     assert cfg.tunnel == "pathswitch"
     assert cfg.game_images == ("Game.exe", "Other.exe")
     assert cfg.game_prefixes == ("198.51.100.0/24", "203.0.113.0/24")
-    assert cfg.launch == "auto"
-    assert parse_config({**GOOD, "launch": "relay"}).launch == "relay"
+    assert cfg.launch == "relay"
+    assert parse_config({**GOOD, "launch": "auto"}).launch == "auto"
 
 
 @pytest.mark.parametrize(

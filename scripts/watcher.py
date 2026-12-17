@@ -493,12 +493,40 @@ def startup(w: Watcher, now: float) -> None:
         )
         return
     cleanup_leftovers(w)
+    if pids and w.cfg.launch == launchmode.RELAY and w.guard.read_switch() and tunnel_answers(w):
+        take_over(w, pids)
+        return
     w.games.update(pids)
     if w.games.preexisting:
         w.log(
             f"game already running (pid {sorted(w.games.preexisting)}): left alone; "
             "routing applies from the next launch"
         )
+
+
+def tunnel_answers(w: Watcher, wait_s: float = 5.0) -> bool:
+    """Whether the tunnel works, giving its prober, only just started, time to find out."""
+    deadline = time.monotonic() + wait_s
+    while w.tunnel_silent_s(time.monotonic()) > TUNNEL_FRESH_S:
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+    return True
+
+
+def take_over(w: Watcher, pids: set[int]) -> None:
+    """Protect a game already running outside the tunnel without cutting it: its open
+    connections stay where they are, and what it opens next goes into the tunnel.
+    ``Coverage.update``, at the first tick, routes each range once nothing is open to it."""
+    w.games.adopt(pids)
+    w.game_on = True
+    w.session = launchmode.RELAY
+    w.selector = Selector(w.policy, since=time.monotonic())
+    w.cover.adopt()
+    w.log(
+        f"game already running (pid {sorted(pids)}): its open connections stay as they "
+        "are, new ones go into the tunnel"
+    )
 
 
 def cleanup_leftovers(w: Watcher) -> None:
