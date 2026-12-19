@@ -5,7 +5,7 @@ writes C:\\ProgramData\\pathswitch\\config.json from the flags given (the relay 
 key and game list stay out of the repository), and registers the hidden SYSTEM task
 ``pathswitch``, replacing whatever version ran before. A routed game in progress is
 adopted by the new watcher, not broken. Also installs the tray icon (scripts/tray.py) as
-the ``pathswitch-tray`` logon task, and creates the off switch it writes
+the ``pathswitch-tray`` logon task, restarted on the new build, and creates the off switch it writes
 (C:\\ProgramData\\pathswitch\\control.json, modifiable by Users) without ever overwriting
 the owner's setting. Sets the Windows policy that keeps Wi-Fi connected beside Ethernet,
 so the phone hotspot stays available as a backup (the watcher rejoins it, ``--hotspot``).
@@ -196,11 +196,13 @@ def manual_join_cmd(profile: str) -> list[str]:
 
 
 def source_files(root: Path) -> list[Path]:
-    """What gets installed: the package's modules, the watcher and the tray."""
+    """What gets installed: the package's modules, the watcher and the tray, and this
+    script, whose steps are part of the install: a fix to them must run again."""
     return [
         *sorted((root / "pathswitch").glob("*.py")),
         root / "scripts" / "watcher.py",
         root / "scripts" / "tray.py",
+        root / "scripts" / "deploy.py",
     ]
 
 
@@ -278,16 +280,7 @@ def install(args: argparse.Namespace, report: dict) -> None:
 
     # Stop the old watcher first; the new one adopts any routed game it left.
     _run(["schtasks", "/End", "/TN", TASK_NAME])
-    _run(
-        [
-            "powershell",
-            "-NoProfile",
-            "-Command",
-            "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and "
-            "$_.CommandLine -like '*pathswitch*watcher.py*' } | "
-            "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }",
-        ]
-    )
+    _run(stop_processes_cmd("*pathswitch*watcher.py*"))
     report["steps"].append("stopped old watcher")
 
     pkg = INSTALL_DIR / "pathswitch"
@@ -306,6 +299,34 @@ def install(args: argparse.Namespace, report: dict) -> None:
     report["steps"].append(f"task {TASK_NAME} registered and started")
     register(TRAY_TASK, tray_task_xml(windowless(real_python()), str(tray)))
     report["steps"].append(f"task {TRAY_TASK} registered (starts at each logon)")
+    restart_tray()
+    report["steps"].append("tray restarted on the new build")
+
+
+def restart_tray() -> None:
+    """Replace a running tray with one on the build just copied; raise on failure.
+
+    Python never reloads a module, so a tray left running keeps the old build's code until
+    the owner logs off: #39's data notice sat dead that way on 2026-12-19. The logon
+    instance still counts as the task running, and IgnoreNew would turn a bare /Run into
+    nothing, so end it first."""
+    _run(["schtasks", "/End", "/TN", TRAY_TASK])
+    _run(stop_processes_cmd("*pathswitch*tray.py*"))
+    r = _run(["schtasks", "/Run", "/TN", TRAY_TASK])
+    if r.returncode != 0:
+        raise RuntimeError(f"schtasks /Run {TRAY_TASK} failed: {r.stdout}{r.stderr}")
+
+
+def stop_processes_cmd(pattern: str) -> list[str]:
+    """powershell argv stopping every process whose command line is ``-like`` pattern."""
+    return [
+        "powershell",
+        "-NoProfile",
+        "-Command",
+        "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and "
+        f"$_.CommandLine -like '{pattern}' }} | "
+        "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }",
+    ]
 
 
 def ensure_switch(report: dict) -> None:
