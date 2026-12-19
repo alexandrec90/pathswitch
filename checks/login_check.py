@@ -4,7 +4,8 @@ Prints ``name = value`` lines for checks/game-login-tunnel.toml:
 
     python checks/login_check.py report
 
-``routed_session`` is 1 while pathswitch routes a running game. ``logins_in_tunnel`` and
+``routed_session`` is 1 while pathswitch routes a running game. ``logins_seen`` counts
+that game's established connections to port 1119; ``logins_in_tunnel`` and
 ``logins_outside_tunnel`` count that game's established connections to port 1119 by their
 local address (both 0 with no routed session). ``ipv6_ranges_refused`` counts the ranges
 in config.json. ``bnet_login_ms`` connects by name, 25000 when it fails.
@@ -128,6 +129,7 @@ def main(argv: list[str]) -> int:
     print(f"game_servers_outside_tunnel = {loose}")
     inside = sources.count(tunnel_ip)
     print(f"routed_session = {int(routed)}")
+    print(f"logins_seen = {len(sources)}")
     print(f"logins_in_tunnel = {inside}")
     print(f"logins_outside_tunnel = {len(sources) - inside}")
     print(f"ipv6_ranges_refused = {len(config.get('ipv6_refused', []))}")

@@ -26,7 +26,21 @@ OLD = DIRECT_SPIKY.replace("2026-12-14 03", "2026-12-13 03")
 
 def test_measure_counts_launches_and_direct_ones():
     m = launch_check.measure([DIRECT_OK, RELAY, "unrelated line"], SINCE)
-    assert m == {"launches": 2, "direct_launches": 1, "direct_when_unsteady": 0}
+    assert m == {
+        "launches": 2,
+        "direct_launches": 1,
+        "direct_when_unsteady": 0,
+        "relay_when_steady": 0,
+    }
+
+
+def test_relay_on_a_steady_main_network_is_counted():
+    """The launch-mode owner's symptom: the relay's 20 ms paid while Rogers was steady."""
+    steady = DIRECT_OK.replace("LAUNCH direct", "LAUNCH relay")
+    short = DIRECT_SHORT.replace("LAUNCH direct", "LAUNCH relay")
+    m = launch_check.measure([steady, short, RELAY], SINCE)
+    assert m["relay_when_steady"] == 1
+    assert m["direct_launches"] == 0
 
 
 def test_direct_after_a_spell_or_on_short_history_is_unsteady():

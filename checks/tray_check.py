@@ -1,26 +1,58 @@
-"""Measure the off switch: tray icon running, watcher answering, switch file writable.
+"""Measure the off switch: turn it off the way the tray does, and see the network given back.
 
 Prints ``name = value`` lines for checks/off-switch.toml:
 
   tray_running     1 when a scripts/tray.py process is running, else 0
   status_age_s     seconds since the watcher last wrote C:\\ProgramData\\pathswitch\\status.json
-  switch_writable  1 when this account can write the off switch (control.json), else 0
+  switch_writable  1 when the switch could be written from this account (a real write, as
+                   the tray does it, not ``os.access``, which ignores ACLs on Windows)
+  off_obeyed_s     seconds from writing ``{"enabled": false}`` until the watcher reported
+                   itself off in status.json
+  routes_left_off  routes into the tunnel left in the routing table while switched off
+  net_ms_off       Battle.net's login server reached by name while switched off, in ms
+                   (25000 when it could not be reached): the network is usable
+  back_on_s        seconds from switching back on until the watcher reported itself on
+  test_age_h       hours since that test ran
+
+The test switches pathswitch off for a few seconds and back on. It never runs while a
+game is running (turning off would pull its routes and drop it) or while the owner has
+switched pathswitch off (``switch`` prints ``on = 0`` then, the check's owner_switch):
+those runs report the last test, kept in %LOCALAPPDATA%\\pathswitch\\offswitch-test.json,
+with its age. Before any test has run, they print failing values.
 
     python checks/tray_check.py report
+    python checks/tray_check.py running
+    python checks/tray_check.py switch
 """
 
 from __future__ import annotations
 
 import argparse
 import datetime as dt
+import ipaddress
 import json
 import os
+import socket
 import subprocess
 import sys
+import time
+from collections.abc import Callable
 from pathlib import Path
 
 STATE = Path(r"C:\ProgramData\pathswitch")
+CONTROL = STATE / "control.json"
+STATUS = STATE / "status.json"
 NO_WINDOW = 0x08000000
+LOGIN = ("us.actual.battle.net", 1119)
+FAILED_MS = 25000
+WAIT_S = 20.0
+UNTESTED = {
+    "switch_writable": 0,
+    "off_obeyed_s": 999999.0,
+    "routes_left_off": 999999,
+    "net_ms_off": FAILED_MS,
+    "back_on_s": 999999.0,
+}
 
 
 def tray_running(process_lines: str) -> int:
@@ -34,38 +66,173 @@ def status_age(status: dict, now: dt.datetime) -> float:
     return max(0.0, (now - dt.datetime.fromisoformat(status["time"])).total_seconds())
 
 
-def command_lines() -> str:
-    r = subprocess.run(
-        [  # noqa: S607 - Windows PowerShell is always on PATH; a fixed argv, no input
-            "powershell",
-            "-NoProfile",
-            "-Command",
-            "Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | "
-            "ForEach-Object { $_.CommandLine }",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-        creationflags=NO_WINDOW,
+def switch_on(text: str | None) -> int:
+    """The owner's switch from control.json's text: on when absent or unreadable, as the
+    watcher reads it (pathswitch.control)."""
+    if text is None:
+        return 1
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return 1
+    return int(not (isinstance(data, dict) and data.get("enabled") is False))
+
+
+def tunnel_routes(route_print: str, tunnel_ip: str) -> int:
+    """Routes in ``route print -4`` sent through the tunnel's interface, other than the
+    tunnel's own subnet, multicast and broadcast, which exist whenever it is up."""
+    own = ipaddress.ip_network(f"{tunnel_ip}/24", strict=False)
+    count = 0
+    for line in route_print.splitlines():
+        f = line.split()
+        if len(f) != 5 or f[3] != tunnel_ip:
+            continue
+        try:
+            dest = ipaddress.ip_address(f[0])
+        except ValueError:
+            continue
+        if dest in own or dest.is_multicast or str(dest) == "255.255.255.255":
+            continue
+        count += 1
+    return count
+
+
+def wait_for(cond: Callable[[], bool], timeout_s: float, step_s: float = 0.5) -> float:
+    """Seconds until ``cond`` held, polling; ``timeout_s`` times 1000 when it never did."""
+    start = time.monotonic()
+    while True:
+        if cond():
+            return round(time.monotonic() - start, 1)
+        if time.monotonic() - start >= timeout_s:
+            return timeout_s * 1000
+        time.sleep(step_s)
+
+
+def connect_ms(host: str, port: int, timeout_s: float = 25.0) -> int:
+    start = time.monotonic()
+    try:
+        with socket.create_connection((host, port), timeout=timeout_s):
+            return round((time.monotonic() - start) * 1000)
+    except OSError:
+        return FAILED_MS
+
+
+def _read(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
+def _status() -> dict:
+    try:
+        data = json.loads(_read(STATUS) or "")
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_switch(enabled: bool) -> bool:
+    """In place, as the tray writes it (scripts/tray.py write_switch)."""
+    try:
+        CONTROL.write_text(json.dumps({"enabled": enabled}), encoding="utf-8")
+    except OSError:
+        return False
+    return True
+
+
+def _output(*argv: str) -> str:
+    r = subprocess.run(  # noqa: S603 - argv are this module's own literals, never input
+        argv, capture_output=True, text=True, check=False, creationflags=NO_WINDOW
     )
     return r.stdout
+
+
+def toggle_test(tunnel_ip: str) -> dict[str, float]:
+    """Switch off, measure, switch back on. Always leaves the switch on."""
+    if not _write_switch(False):
+        return dict(UNTESTED)
+    try:
+        off_s = wait_for(lambda: _status().get("enabled") is False, WAIT_S)
+        routes = tunnel_routes(_output("route", "print", "-4"), tunnel_ip)
+        net_ms = connect_ms(*LOGIN)
+    finally:
+        wrote_on = _write_switch(True)
+    on_s = wait_for(lambda: _status().get("enabled") is True, WAIT_S) if wrote_on else 999999.0
+    return {
+        "switch_writable": int(wrote_on),
+        "off_obeyed_s": off_s,
+        "routes_left_off": routes,
+        "net_ms_off": net_ms,
+        "back_on_s": on_s,
+    }
+
+
+def last_test_path() -> Path:
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home())
+    return Path(base) / "pathswitch" / "offswitch-test.json"
+
+
+def load_last(path: Path) -> dict | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        dt.datetime.fromisoformat(data["time"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return data if all(k in data for k in UNTESTED) else None
+
+
+def report_values(last: dict | None, now: dt.datetime) -> dict[str, float]:
+    """The test's measures and its age from the kept result; failing values without one."""
+    if last is None:
+        return {**UNTESTED, "test_age_h": 999999.0}
+    age = (now - dt.datetime.fromisoformat(last["time"])).total_seconds() / 3600
+    return {**{k: last[k] for k in UNTESTED}, "test_age_h": round(max(0.0, age), 1)}
+
+
+def command_lines() -> str:
+    return _output(
+        "powershell",
+        "-NoProfile",
+        "-Command",
+        "Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | "
+        "ForEach-Object { $_.CommandLine }",
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("report")
-    ap.parse_args(argv)
-    try:
-        age = status_age(
-            json.loads((STATE / "status.json").read_text(encoding="utf-8")), dt.datetime.now()
-        )
-    except (OSError, ValueError, KeyError):
-        age = 999999.0
-    control = STATE / "control.json"
+    sub.add_parser("running")
+    sub.add_parser("switch")
+    args = ap.parse_args(argv)
+    if args.cmd == "switch":
+        print(f"on = {switch_on(_read(CONTROL))}")
+        return 0
     print(f"tray_running = {tray_running(command_lines())}")
+    if args.cmd == "running":
+        return 0
+    status = _status()
+    try:
+        age = status_age(status, dt.datetime.now())
+    except (KeyError, ValueError, TypeError):
+        age = 999999.0
     print(f"status_age_s = {age:.1f}")
-    print(f"switch_writable = {int(control.exists() and os.access(control, os.W_OK))}")
+    kept = last_test_path()
+    if switch_on(_read(CONTROL)) and not status.get("game") and age <= 30:
+        try:
+            config = json.loads(_read(STATE / "config.json") or "{}")
+        except ValueError:
+            config = {}
+        result: dict[str, object] = {
+            **toggle_test(str(config.get("tunnel_ip", "10.66.0.2"))),
+            "time": dt.datetime.now().isoformat(timespec="seconds"),
+        }
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        kept.write_text(json.dumps(result), encoding="utf-8")
+    for name, value in report_values(load_last(kept), dt.datetime.now()).items():
+        print(f"{name} = {value}")
     return 0
 
 

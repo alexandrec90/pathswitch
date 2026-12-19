@@ -44,7 +44,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from pathswitch import hotspot, launchmode, processes, winnet
+from pathswitch import hotspot, launchmode, processes, usage, winnet
 from pathswitch.config import DEFAULT_PATH, STATE_DIR, Config, load_config
 from pathswitch.coverage import Coverage
 from pathswitch.gamewatch import GameTracker
@@ -271,6 +271,8 @@ class Watcher:
             self.run(["netsh", "interface", "ipv4", "show", "subinterfaces"], change=False)
             + self.run(["netsh", "interface", "ipv6", "show", "subinterfaces"], change=False),
             {p.name for p in paths[1:]},
+            time.monotonic(),
+            sent_on_backups(self, paths),
         )
         v6 = self.run(["netsh", "interface", "ipv6", "show", "interfaces"], change=False)
         for argv in self.guard.ipv6(time.monotonic(), v6, self.ifaces, configs):
@@ -466,6 +468,17 @@ class Watcher:
             if self.game_on:
                 self.set_game(False, time.monotonic())
             self.log("stop")
+
+
+def sent_on_backups(w: Watcher, paths: list[winnet.NetPath]) -> usage.Routing:
+    """What pathswitch itself sends over the backups now, for the ledger's split of their
+    bytes into the game's and everything else's (pathswitch.usage.attribute)."""
+    if not w.game_on or not paths:
+        return usage.Routing(tunnel=w.cfg.tunnel)
+    active = w.selector.active(paths[0].name)
+    carrying = active if active != paths[0].name else None
+    probing = 1.0 if w.guard.budget is None else 0.0
+    return usage.Routing(carrying, w.cfg.tunnel, probing)
 
 
 def main_answers(w: Watcher, wlans: set[str], now: float) -> bool:

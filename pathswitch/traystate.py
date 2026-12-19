@@ -9,8 +9,9 @@ cap, and Windows itself putting all traffic on another network each raise one.
 from __future__ import annotations
 
 import datetime as dt
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
+OTHER_STEP_MB = 25.0  # each time this much more non-game data crosses a backup, say so
 STALE_S = 30.0  # the watcher writes every 5 s; three times that and more is not answering
 
 OK, BACKUP, LIMIT, OFF, PROBLEM = "ok", "backup", "limit", "off", "problem"
@@ -23,6 +24,7 @@ class View:
     active: str | None = None
     primary: str | None = None
     session: str | None = None  # "direct" or "relay" while a game runs
+    other_mb: float = 0.0  # backup data this month that was not the game's (usage.py)
 
 
 def _age(status: dict, now: dt.datetime) -> float:
@@ -38,6 +40,15 @@ def view(status: dict | None, switch_on: bool, now: dt.datetime) -> View:
         return View(OFF, "pathswitch is OFF: games use the normal connection")
     if status is None or _age(status, now) > STALE_S:
         return View(PROBLEM, "pathswitch: watcher not responding (Turn off, or restart the PC)")
+    v = _view(status)
+    try:
+        other = float(status.get("backup_other_mb_month") or 0.0)
+    except (TypeError, ValueError):
+        other = 0.0
+    return replace(v, other_mb=other)
+
+
+def _view(status: dict) -> View:
     primary = status.get("primary")
     active = status.get("active")
     today = (
@@ -79,6 +90,7 @@ def notices(before: View | None, after: View) -> list[tuple[str, str]]:
     elif before.kind == BACKUP and after.kind == OK:
         out.append((f"Game back on {after.primary}", "Backup network no longer in use."))
     out += _session_notices(before, after)
+    out += _data_notices(before, after)
     if after.kind == LIMIT and before.kind != LIMIT:
         out.append(("Backup data cap reached", after.tip.removeprefix("pathswitch: ")))
     if after.kind == PROBLEM and before.kind != PROBLEM:
@@ -102,6 +114,23 @@ def notices(before: View | None, after: View) -> list[tuple[str, str]]:
             )
         )
     return out
+
+
+def _data_notices(before: View, after: View) -> list[tuple[str, str]]:
+    """Each OTHER_STEP_MB more of non-game data on a backup this month: the owner is told,
+    so nothing runs up mobile data silently below the cap."""
+    read = (OK, BACKUP, LIMIT)  # the views drawn from a fresh status, which carry other_mb
+    if before.kind not in read or after.kind not in read:
+        return []
+    if int(after.other_mb // OTHER_STEP_MB) <= int(before.other_mb // OTHER_STEP_MB):
+        return []
+    return [
+        (
+            "Mobile data used by other traffic",
+            f"{after.other_mb:.0f} MB this month crossed the backup network that was not "
+            "the game's. Disconnect it, or turn pathswitch off, if that is unexpected.",
+        )
+    ]
 
 
 def _session_notices(before: View, after: View) -> list[tuple[str, str]]:

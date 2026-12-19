@@ -83,6 +83,7 @@ def report(tmp_path, monkeypatch, capsys, game):
 def test_main_counts_logins_on_each_side_of_the_tunnel(tmp_path, monkeypatch, capsys):
     out = report(tmp_path, monkeypatch, capsys, game=True)
     assert "routed_session = 1" in out
+    assert "logins_seen = 2" in out
     assert "logins_in_tunnel = 1" in out
     assert "logins_outside_tunnel = 1" in out
     assert "ipv6_ranges_refused = 1" in out
@@ -92,5 +93,6 @@ def test_main_counts_logins_on_each_side_of_the_tunnel(tmp_path, monkeypatch, ca
 def test_main_counts_nothing_without_a_routed_session(tmp_path, monkeypatch, capsys):
     out = report(tmp_path, monkeypatch, capsys, game=False)
     assert "routed_session = 0" in out
+    assert "logins_seen = 0" in out  # nothing to judge: the check's case waits for play
     assert "logins_outside_tunnel = 0" in out
     assert login_check.main([]) == 2
