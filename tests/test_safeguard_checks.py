@@ -79,6 +79,32 @@ def test_tray_running_matches_only_the_tray_script():
     assert tray_check.tray_running("") == 0
 
 
+TRAY = r'"C:\py\pythonw.exe" "C:\Program Files\pathswitch\scripts\tray.py"'
+WATCHER = r'"C:\py\python.exe" "C:\Program Files\pathswitch\scripts\watcher.py"'
+
+
+def test_tray_behind_install_measures_a_tray_older_than_the_install():
+    """2026-12-19: the tray started 2026-12-18 12:30, the install stamped 02:25 the next
+    day, so the owner's tray ran pre-#39 code with no data notice."""
+    lines = f"1797615025\t{TRAY}\n1797665000\t{WATCHER}"
+    assert tray_check.tray_behind_install_s(lines, 1797665128.0) == 50103.0
+
+
+def test_tray_behind_install_is_zero_for_a_tray_started_after_it():
+    assert tray_check.tray_behind_install_s(f"1797665130\t{TRAY}", 1797665128.0) == 0.0
+
+
+def test_tray_behind_install_judges_the_oldest_of_two_trays():
+    lines = f"1797665130\t{TRAY}\n1797600000\t{TRAY}"
+    assert tray_check.tray_behind_install_s(lines, 1797665128.0) == 65128.0
+
+
+def test_tray_behind_install_without_a_tray_or_with_a_bad_line():
+    assert tray_check.tray_behind_install_s(f"1797665000\t{WATCHER}", 1.0) == tray_check.NO_TRAY
+    assert tray_check.tray_behind_install_s(f"not-a-time\t{TRAY}", 1.0) == tray_check.NO_TRAY
+    assert tray_check.tray_behind_install_s("", 1.0) == tray_check.NO_TRAY
+
+
 def test_status_age():
     assert tray_check.status_age({"time": "2026-12-13T21:59:50"}, NOW) == 10.0
     assert tray_check.status_age({"time": "2026-12-13T22:00:10"}, NOW) == 0.0

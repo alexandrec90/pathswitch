@@ -14,6 +14,10 @@ Prints ``name = value`` lines for checks/off-switch.toml:
   back_on_s        seconds from switching back on until the watcher reported itself on
   test_age_h       hours since that test ran
 
+``current`` prints tray_running and tray_behind_install_s: seconds by which the oldest
+running tray started before C:\\Program Files\\pathswitch\\VERSION was written. A tray
+that started before the install still runs the old build's code.
+
 The test switches pathswitch off for a few seconds and back on. It never runs while a
 game is running (turning off would pull its routes and drop it) or while the owner has
 switched pathswitch off (``switch`` prints ``on = 0`` then, the check's owner_switch):
@@ -23,6 +27,7 @@ with its age. Before any test has run, they print failing values.
     python checks/tray_check.py report
     python checks/tray_check.py running
     python checks/tray_check.py switch
+    python checks/tray_check.py current
 """
 
 from __future__ import annotations
@@ -46,6 +51,8 @@ NO_WINDOW = 0x08000000
 LOGIN = ("us.actual.battle.net", 1119)
 FAILED_MS = 25000
 WAIT_S = 20.0
+STAMP = Path(r"C:\Program Files\pathswitch\VERSION")
+NO_TRAY = 999999.0
 UNTESTED = {
     "switch_writable": 0,
     "off_obeyed_s": 999999.0,
@@ -60,6 +67,24 @@ def tray_running(process_lines: str) -> int:
     return int(
         any("tray.py" in line and "pathswitch" in line for line in process_lines.splitlines())
     )
+
+
+def tray_behind_install_s(started_lines: str, installed: float) -> float:
+    """From ``<start epoch>\\t<command line>`` lines: seconds by which the oldest running
+    tray started before ``installed`` (the install stamp's mtime), 0 when none did;
+    NO_TRAY when no tray runs. Python never reloads a module, so a tray that started
+    before the install still runs the code it found then."""
+    starts = []
+    for line in started_lines.splitlines():
+        epoch, _, cmd = line.partition("\t")
+        if tray_running(cmd):
+            try:
+                starts.append(float(epoch))
+            except ValueError:
+                continue
+    if not starts:
+        return NO_TRAY
+    return round(max(0.0, installed - min(starts)), 1)
 
 
 def status_age(status: dict, now: dt.datetime) -> float:
@@ -200,15 +225,33 @@ def command_lines() -> str:
     )
 
 
+def started_lines() -> str:
+    return _output(
+        "powershell",
+        "-NoProfile",
+        "-Command",
+        "Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | ForEach-Object { "
+        "('{0}' + [char]9 + '{1}') -f "
+        "([DateTimeOffset]$_.CreationDate).ToUnixTimeSeconds(), $_.CommandLine }",
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("report")
     sub.add_parser("running")
     sub.add_parser("switch")
+    sub.add_parser("current")
     args = ap.parse_args(argv)
     if args.cmd == "switch":
         print(f"on = {switch_on(_read(CONTROL))}")
+        return 0
+    if args.cmd == "current":
+        lines = started_lines()
+        installed = STAMP.stat().st_mtime if STAMP.exists() else time.time()
+        print(f"tray_running = {tray_running(lines)}")
+        print(f"tray_behind_install_s = {tray_behind_install_s(lines, installed)}")
         return 0
     print(f"tray_running = {tray_running(command_lines())}")
     if args.cmd == "running":
