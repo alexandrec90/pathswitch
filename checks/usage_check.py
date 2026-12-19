@@ -10,6 +10,8 @@ prints ``name = value`` lines for checks/backup-data.toml:
   other_mb_month  of those, MB nothing pathswitch sent explains: video, updates, IPv6
                   that Windows put on the hotspot. Counted from the release that added
                   it; a ledger written before then shows 0 for both
+  split_recorded  1 when the ledger carries that split at all, 0 when the watcher that
+                  wrote it predates the split (its 0 MB above counts nothing)
 
 A missing or unreadable ledger prints failing values: the safeguard is not running.
 
@@ -31,6 +33,7 @@ MISSING = {
     "backup_mb_month": 0.0,
     "game_mb_month": 0.0,
     "other_mb_month": 999999.0,
+    "split_recorded": 0.0,
 }
 
 
@@ -42,6 +45,7 @@ def measure(ledger: dict, now: dt.datetime) -> dict[str, float]:
         "backup_mb_month": ledger.get("month_bytes", 0) / MB,
         "game_mb_month": ledger.get("game_bytes", 0) / MB,
         "other_mb_month": ledger.get("other_bytes", 0) / MB,
+        "split_recorded": 1.0 if "other_bytes" in ledger and "game_bytes" in ledger else 0.0,
     }
 
 

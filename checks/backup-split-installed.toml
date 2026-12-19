@@ -1,0 +1,27 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`):
+# written from the owner's request, run by a checker that never saw the fix, and measured
+# again on every health run once it passes.
+#
+# #39 split the hotspot's data into the game's and everything else's, so the owner is
+# told when video or updates ride the hotspot. QA on 2026-12-19 found the running watcher
+# was still the 2026-12-16 build: the scheduled deploy had failed on every fire since,
+# needing an elevated prompt, and the ledger it wrote carried no split. backup-data then
+# read "0 MB of other traffic" off a ledger that never counted any. This check reads the
+# ledger the running watcher writes (C:\ProgramData\pathswitch\usage.json), not the code.
+
+request = "Data is limited on mobile. The hotspot must not be used to improve video watching, and nothing going awry may silently use up all my data: put safeguards in place."
+symptom = "On 2026-12-19 the installed watcher predated the game/other split of backup data: usage.json had no game_bytes or other_bytes, status.json no backup_other_mb_month, so non-game data on the hotspot was counted nowhere and the tray could not say so."
+asked = "2026-12-13"
+on = "DESKTOP-ML5F3PJ"
+
+run = [
+  '"{python}" "{checkout}\checks\usage_check.py" report C:\ProgramData\pathswitch\usage.json',
+]
+
+# The running watcher writes the ledger: it is fresh.
+[measure.ledger_age_s]
+max = 600
+
+# The ledger it writes splits backup data into the game's and everything else's.
+[measure.split_recorded]
+min = 1

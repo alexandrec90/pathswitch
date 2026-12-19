@@ -41,6 +41,11 @@ min = 0.1
 [measure.other_mb_month]
 max = 50
 
+# ...counted at all: a ledger from a watcher older than the split reads 0 MB above
+# because it never counted any (2026-12-19, the deploy had not run since 2026-12-16).
+[measure.split_recorded]
+min = 1
+
 # The tray, which tells the owner what the hotspot is costing, is running.
 [measure.tray_running]
 min = 1
