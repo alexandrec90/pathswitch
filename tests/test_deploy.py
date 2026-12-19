@@ -102,6 +102,7 @@ def make_tree(root, body=b"x = 1\n"):
     (root / "pathswitch" / "a.py").write_bytes(body)
     (root / "scripts" / "watcher.py").write_bytes(b"print()\n")
     (root / "scripts" / "tray.py").write_bytes(b"print()\n")
+    (root / "scripts" / "deploy.py").write_bytes(b"print()\n")
 
 
 def test_source_hash_changes_with_content(tmp_path):
@@ -118,10 +119,20 @@ def test_source_hash_ignores_line_endings(tmp_path):
     assert deploy.source_hash(a) == deploy.source_hash(b)
 
 
-def test_source_files_lists_package_watcher_and_tray(tmp_path):
+def test_source_files_lists_package_watcher_tray_and_the_deploy(tmp_path):
     make_tree(tmp_path)
     names = [p.name for p in deploy.source_files(tmp_path)]
-    assert names == ["a.py", "watcher.py", "tray.py"]
+    assert names == ["a.py", "watcher.py", "tray.py", "deploy.py"]
+
+
+def test_source_hash_changes_with_the_install_steps(tmp_path):
+    """A fix to deploy.py alone (restarting the tray) must install again, not read as
+    'already installed; nothing to do'."""
+    a, b = tmp_path / "a", tmp_path / "b"
+    make_tree(a)
+    make_tree(b)
+    (b / "scripts" / "deploy.py").write_bytes(b"restart_tray()\n")
+    assert deploy.source_hash(a) != deploy.source_hash(b)
 
 
 # ---- tray task / off switch ----
@@ -293,12 +304,45 @@ def test_install_writes_config_copies_and_registers(target, monkeypatch):
     assert (deploy.INSTALL_DIR / "pathswitch" / "pathquality.py").exists()
     assert (deploy.INSTALL_DIR / "scripts" / "tray.py").exists()
     schtasks = [c[1:4] for c in target.calls if c[0] == "schtasks"]
-    assert [c[0] for c in schtasks] == ["/End", "/Create", "/Run", "/Create"]
-    assert schtasks[-1][2] == "pathswitch-tray"
+    assert [c[0] for c in schtasks] == ["/End", "/Create", "/Run", "/Create", "/End", "/Run"]
+    assert [c[2] for c in schtasks[3:]] == ["pathswitch-tray"] * 3
     assert json.loads(deploy.CONTROL_PATH.read_text("utf-8")) == {"enabled": True}
     assert "task pathswitch registered and started" in report["steps"]
-    assert report["steps"][-1] == "task pathswitch-tray registered (starts at each logon)"
+    assert "task pathswitch-tray registered (starts at each logon)" in report["steps"]
+    assert report["steps"][-1] == "tray restarted on the new build"
     assert deploy.simultaneous_connections_cmd() in target.calls
+
+
+def test_restart_tray_ends_the_logon_instance_stops_strays_then_runs(monkeypatch):
+    """2026-12-19: the deploy replaced tray.py but the owner's tray, started the day
+    before, kept running the old code; its logon instance made a bare /Run a no-op."""
+    run = FakeRun()
+    monkeypatch.setattr(deploy, "_run", run)
+    deploy.restart_tray()
+    assert run.calls[0] == ["schtasks", "/End", "/TN", "pathswitch-tray"]
+    assert run.calls[1] == deploy.stop_processes_cmd("*pathswitch*tray.py*")
+    assert run.calls[2] == ["schtasks", "/Run", "/TN", "pathswitch-tray"]
+
+
+def test_restart_tray_raises_when_the_tray_cannot_start(monkeypatch):
+    monkeypatch.setattr(deploy, "_run", FakeRun(fail="/Run"))
+    with pytest.raises(RuntimeError, match="schtasks /Run pathswitch-tray failed"):
+        deploy.restart_tray()
+
+
+def test_restart_tray_tolerates_no_running_tray(monkeypatch):
+    """/End fails when no instance runs (the owner closed the tray): that is fine."""
+    run = FakeRun(fail="/End")
+    monkeypatch.setattr(deploy, "_run", run)
+    deploy.restart_tray()
+    assert run.calls[-1][1] == "/Run"
+
+
+def test_stop_processes_cmd_spares_itself_and_matches_the_pattern():
+    cmd = deploy.stop_processes_cmd("*pathswitch*tray.py*")
+    assert cmd[:3] == ["powershell", "-NoProfile", "-Command"]
+    assert "$_.ProcessId -ne $PID" in cmd[3]
+    assert "-like '*pathswitch*tray.py*' }" in cmd[3]
 
 
 def test_install_keeps_wifi_beside_ethernet_with_the_policy_value_zero():

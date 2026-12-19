@@ -1,0 +1,30 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`):
+# written from the owner's request, run by a checker that never saw the fix, and measured
+# again on every health run once it passes.
+#
+# #39 taught the tray to tell the owner each time another 25 MB of non-game data crosses
+# the hotspot. QA on 2026-12-19 found the ledger counting that data (status.json
+# backup_other_mb_month 0.3) after the 02:25 install, but the tray on the owner's desktop
+# had started 2026-12-18 12:30: Python had loaded the old tray code, which has no such
+# notice, and the install never restarted it. tray_running (backup-data) counted that old
+# process as a running tray. This check compares when the running tray started with when
+# the installed build was stamped (C:\Program Files\pathswitch\VERSION).
+
+request = "Data is limited on mobile. The hotspot must not be used to improve video watching, and nothing going awry may silently use up all my data: put safeguards in place."
+symptom = "On 2026-12-19 the tray on the owner's desktop was still the 2026-12-18 build, 14 hours older than the install, so the 'Mobile data used by other traffic' notice #39 added could not reach the owner until they logged off."
+asked = "2026-12-13"
+on = "DESKTOP-ML5F3PJ"
+
+run = [
+  '"{python}" "{checkout}\checks\tray_check.py" current',
+]
+
+# A tray is running on the owner's desktop.
+[measure.tray_running]
+min = 1
+
+# Seconds by which the oldest running tray started before the installed build was
+# stamped. The install restarts the tray just before it writes the stamp, so a current
+# tray is a few seconds behind at most; one left from an earlier build is hours behind.
+[measure.tray_behind_install_s]
+max = 120
