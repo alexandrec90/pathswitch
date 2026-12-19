@@ -2,9 +2,16 @@
 # written from the owner's request, run by a checker that never saw the fix, and measured
 # again on every health run once it passes.
 #
-# It reads the watcher's log (C:\ProgramData\netlog\pathswitch.log), where each game launch
-# is logged with the path chosen for the whole session. A session launched "direct" stays
-# on the main network until the game closes, whatever happens to it.
+# Over the last day of play it reads three things:
+#   * the watcher's log (C:\ProgramData\netlog\pathswitch.log), where each game launch is
+#     logged with the path chosen for the whole session; a session launched "direct"
+#     stays on the main network until the game closes, whatever happens to it;
+#   * the watcher's per-minute rows of every network during routed play
+#     (pathswitch-*.csv): did the game sit on Rogers while another network was clearly
+#     better (checks/path_check.py);
+#   * what the game itself felt: D2R's servers pinged once a second while it runs
+#     (d2r-*.csv, the d2r-lag logger), through whichever path carried it
+#     (checks/game_check.py). This is the "connection is awful" the owner plays with.
 
 request = "Rogers is unusable with d2r. Hotspot is turned on but it's not using it. The whole point of this system is to do this automatically! It's still not working. Hotspot is turned on. Connection is awful."
 symptom = "On 2026-12-15 16:06 and 2026-12-16 20:11 Rogers looked steady for half an hour, so D2R was launched direct: the whole session stayed on Rogers (45 ms, spikes to 170) beside a Wi-Fi backup at 8 ms, with no failover."
@@ -14,6 +21,8 @@ case = "launches"
 
 run = [
   '"{python}" "{checkout}\checks\launch_check.py" report C:\ProgramData\netlog --days 1',
+  '"{python}" "{checkout}\checks\path_check.py" report C:\ProgramData\netlog --days 1',
+  '"{python}" "{checkout}\checks\game_check.py" report C:\ProgramData\netlog --days 1',
 ]
 
 # Games launched in the last day. Only the owner's own play brings one about.
@@ -23,3 +32,28 @@ min = 1
 # Of those, sent direct, with no way to leave the main network.
 [measure.direct_launches]
 max = 0
+
+# Routed play measured with the hotspot (or another network) beside the main one, so
+# the next line had something to judge.
+[measure.game_minutes]
+min = 10
+
+# Minutes the game stayed on a network clearly worse than another one it could use
+# (25 ms of latency-plus-loss score and 40% lower: the 45 ms Rogers beside an 8 ms
+# hotspot is one).
+[measure.worse_minutes_pct]
+max = 5
+
+# Play the game's own server pings measured.
+[measure.play_minutes]
+min = 10
+
+# Seconds of play in which no game server answered within 150 ms (the owner's spikes
+# to 170): at most 2%.
+[measure.stall_pct]
+max = 2
+
+# Stalls of two seconds or more, per hour of play: at most six (the owner felt them
+# about once a minute).
+[measure.stalls_per_hour]
+max = 6

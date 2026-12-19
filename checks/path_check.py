@@ -6,8 +6,14 @@ the one carrying the tunnel. Prints ``name = value`` lines for checks/*.toml:
 
   game_minutes        minutes of routed play measured on at least two networks
   worse_minutes_pct   % of those minutes on a network clearly worse than the best other
-                      (by the switch margin, 50 ms of score, which counts loss)
+                      (the watcher's switch rule: 25 ms of score, which counts loss, and
+                      the other at most 60% of it)
   networks_seen       distinct networks measured during play, whatever they were
+
+From the watcher's log (pathswitch.log), its ``PATH -> X (X better: A 59 vs 15)`` lines:
+
+  switches            moves of the game to a better network
+  small_switches      of those, made for less than that clear difference (flapping)
 
     python checks/path_check.py report C:\\ProgramData\\netlog --days 7
 """
@@ -17,13 +23,34 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime as dt
+import re
 import sys
 from collections import defaultdict
 from pathlib import Path
 
 LOSS_MS_PER_PCT = 20.0
-MARGIN_MS = 50.0
+MARGIN_MS = 25.0  # pathquality.Policy.switch_margin_ms
+RATIO = 0.6  # pathquality.Policy.switch_ratio
 MIN_SAMPLES = 40
+SWITCH = re.compile(
+    r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\.\d+ PATH -> .*? better: \S.*? (\d+) vs (\d+)\)"
+)
+
+
+def clearly_worse(active: float, best: float) -> bool:
+    return active - best >= MARGIN_MS and best <= active * RATIO
+
+
+def switches(lines: list[str], since: dt.datetime) -> tuple[int, int]:
+    """(moves to a better network, of those made for less than a clear difference)."""
+    moves = small = 0
+    for line in lines:
+        m = SWITCH.match(line)
+        if m is None or dt.datetime.fromisoformat(m.group(1)) < since:
+            continue
+        moves += 1
+        small += not clearly_worse(float(m.group(2)), float(m.group(3)))
+    return moves, small
 
 
 def score(n: str, loss: str, p90: str) -> float | None:
@@ -52,7 +79,7 @@ def judge(rows: list[dict]) -> tuple[int, int, int]:
         if not active or not others:
             continue
         measured += 1
-        if active[0] - min(others) >= MARGIN_MS:
+        if clearly_worse(active[0], min(others)):
             worse += 1
     return measured, worse, len(seen)
 
@@ -84,6 +111,13 @@ def main(argv: list[str] | None = None) -> int:
     print(f"game_minutes = {measured}")
     print(f"worse_minutes_pct = {pct:.1f}")
     print(f"networks_seen = {seen}")
+    try:
+        log = (args.log_dir / "pathswitch.log").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        log = ""
+    moved, small = switches(log.splitlines(), dt.datetime.combine(since, dt.time()))
+    print(f"switches = {moved}")
+    print(f"small_switches = {small}")
     return 0
 
 

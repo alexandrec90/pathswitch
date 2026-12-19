@@ -85,7 +85,51 @@ def test_main_prints_measures(tmp_path, capsys):
     )
     assert path_check.main(["report", str(tmp_path)]) == 0
     out = capsys.readouterr().out.splitlines()
-    assert out == ["game_minutes = 1", "worse_minutes_pct = 0.0", "networks_seen = 2"]
+    assert out == [
+        "game_minutes = 1",
+        "worse_minutes_pct = 0.0",
+        "networks_seen = 2",
+        "switches = 0",
+        "small_switches = 0",
+    ]
+
+
+def test_rogers_at_45_beside_a_hotspot_at_8_is_clearly_worse():
+    """The always-protected owner's symptom, which the old 50 ms margin let pass."""
+    rows = [row("t1", "Ethernet", True, "45"), row("t1", "Wi-Fi", False, "8")]
+    assert path_check.judge(rows) == (1, 1, 2)
+
+
+def test_a_small_difference_is_not_clearly_worse():
+    assert not path_check.clearly_worse(60.0, 40.0)  # 20 ms apart
+    assert not path_check.clearly_worse(140.0, 110.0)  # 30 ms, but not 40% lower
+    assert path_check.clearly_worse(142.0, 80.0)
+
+
+SINCE = dt.datetime(2026, 12, 16, 0, 0)
+
+
+def test_switches_counts_moves_and_the_small_ones():
+    lines = [
+        "2026-12-16 21:16:13.673 PATH -> Wi-Fi (Wi-Fi better: Ethernet 59 vs 15)",
+        "2026-12-16 22:03:05.849 PATH -> Wi-Fi (Wi-Fi better: Ethernet 70 vs 50)",
+        "2026-12-16 22:04:22.897 PATH -> Ethernet (primary) (Ethernet good again: 74 vs 85.0)",
+        "2026-12-16 23:04:47.273 PATH -> Wi-Fi (Ethernet outage)",
+        "2026-12-15 22:30:24.066 PATH -> Wi-Fi (Wi-Fi better: Ethernet 61 vs 60)",
+        "garbage",
+    ]
+    assert path_check.switches(lines, SINCE) == (2, 1)
+
+
+def test_main_reads_switches_from_the_log(tmp_path, capsys):
+    stamp = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    (tmp_path / "pathswitch.log").write_text(
+        f"{stamp}.000 PATH -> Hotel (Hotel better: Phone 80 vs 70)\n", encoding="utf-8"
+    )
+    path_check.main(["report", str(tmp_path)])
+    out = capsys.readouterr().out
+    assert "switches = 1" in out
+    assert "small_switches = 1" in out
 
 
 def test_main_with_no_data_reports_failure_values(tmp_path, capsys):

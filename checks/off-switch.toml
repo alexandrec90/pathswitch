@@ -6,6 +6,17 @@ request = "There should be a taskbar tray icon to toggle the whole system off in
 symptom = "The watcher changes routes as SYSTEM with no visible control; a bug in it could leave the network broken with no one-click way out."
 asked = "2026-12-13"
 on = "DESKTOP-ML5F3PJ"
+#
+# The run turns the switch off exactly as the tray's toggle does (it writes control.json
+# in place), times the watcher obeying it, checks that nothing is left routed into the
+# tunnel and that the network answers, then turns it back on. It never does so during a
+# game, which turning off would drop, nor while the owner has it off: then it reports
+# its last such test, and test_age_h says how old that is.
+
+# While the owner has pathswitch switched off, there is nothing to toggle.
+owner_switch = [
+  '"{python}" "{checkout}\checks\tray_check.py" switch',
+]
 
 run = [
   '"{python}" "{checkout}\checks\tray_check.py" report',
@@ -19,6 +30,28 @@ min = 1
 [measure.status_age_s]
 max = 30
 
-# The off switch file exists and the owner's account can write it.
+# The off switch could really be written from the owner's account (a write, not a
+# permission query).
 [measure.switch_writable]
 min = 1
+
+# Turned off, the watcher reports itself off within 15 s (it reads the switch every
+# second and writes its status every five).
+[measure.off_obeyed_s]
+max = 15
+
+# Switched off, nothing is left routed into the tunnel...
+[measure.routes_left_off]
+max = 0
+
+# ...and the network answers: Battle.net's login server is reached by name within 3 s.
+[measure.net_ms_off]
+max = 3000
+
+# Turned back on, the watcher reports itself on within 15 s.
+[measure.back_on_s]
+max = 15
+
+# The toggle was really exercised within the last two days, not only remembered.
+[measure.test_age_h]
+max = 48

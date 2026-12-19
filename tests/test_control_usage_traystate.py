@@ -136,9 +136,45 @@ def test_exhausted_names_the_cap():
     ) or "monthly" in usage.exhausted(usage.Ledger(), usage.Caps(0, 0))
 
 
+def test_backup_bytes_split_into_game_and_other():
+    """Video on the hotspot is what the owner forbade: it lands in other_bytes."""
+    led = usage.Ledger(
+        day="2026-12-18", month="2026-12", counters={"Wi-Fi": 0, "pathswitch": 0, "USB": 0}
+    )
+    sent = usage.Routing(carrying="Wi-Fi", tunnel="pathswitch", probing_s=5.0)
+    totals = {"Wi-Fi": 3 * MB, "pathswitch": 1 * MB, "USB": 10_000}
+    after = usage.update(led, "2026-12-18", totals, {"Wi-Fi", "USB"}, CAPS, sent)
+    assert after.game_bytes == 2 * MB  # the tunnel's MB with WireGuard's overhead
+    probes = 5 * usage.PROBE_BYTES_PER_S
+    assert after.other_bytes == (1 * MB - probes) + (10_000 - probes)
+    assert after.month_bytes == 3 * MB + 10_000
+
+
+def test_game_tunnel_and_probes_alone_are_no_other_traffic():
+    sent = usage.Routing("Wi-Fi", "pathswitch", probing_s=5.0)
+    game, other = usage.attribute({"Wi-Fi": 3000 + 2 * 1000}, 1000, sent)
+    assert (game, other) == (2000, 0)
+
+
+def test_backup_traffic_with_no_routed_game_is_all_other():
+    """Between games nothing of pathswitch's crosses a backup: Windows' own use counts."""
+    assert usage.attribute({"Wi-Fi": 500}, 9999, usage.Routing(tunnel="pathswitch")) == (0, 500)
+
+
+def test_split_restarts_with_the_month():
+    led = usage.Ledger(
+        day="2026-12-31", month="2026-12", game_bytes=5, other_bytes=7, counters={"Wi-Fi": 0}
+    )
+    after = usage.update(led, "2027-01-01", {"Wi-Fi": 0}, {"Wi-Fi"}, CAPS)
+    assert (after.game_bytes, after.other_bytes) == (0, 0)
+    same = usage.update(led, "2026-12-31", {"Wi-Fi": 0}, {"Wi-Fi"}, CAPS)
+    assert (same.game_bytes, same.other_bytes) == (5, 7)
+
+
 def test_ledger_json_round_trip_and_garbage():
-    led = usage.Ledger("2026-12-13", 1, "2026-12", 2, 3, {"Wi-Fi": 4})
+    led = usage.Ledger("2026-12-13", 1, "2026-12", 2, 3, {"Wi-Fi": 4}, 5, 6)
     assert usage.Ledger.from_json(led.to_json()) == led
+    assert usage.Ledger.from_json({"day": "2026-12-13"}).other_bytes == 0  # an older ledger
     assert usage.Ledger.from_json(None) == usage.Ledger()
     assert usage.Ledger.from_json({"day_bytes": "lots"}) == usage.Ledger()
 
@@ -237,6 +273,23 @@ def test_view_says_how_the_game_travels():
     wary = traystate.view(status(game=True, active="Ethernet", wary=True), True, NOW)
     assert "quick to switch" in wary.tip
     assert "game protected;" in traystate.view(status(game=True, active="Ethernet"), True, NOW).tip
+
+
+def test_notices_other_traffic_on_the_backup_every_25_mb():
+    """Nothing may use up mobile data silently: the owner is told as it grows."""
+    low = traystate.view(status(backup_other_mb_month=20.0), True, NOW)
+    high = traystate.view(status(backup_other_mb_month=26.0), True, NOW)
+    assert high.other_mb == 26.0
+    assert titles(low, high) == ["Mobile data used by other traffic"]
+    assert titles(high, high) == []
+    garbled = traystate.view(status(backup_other_mb_month="lots"), True, NOW)
+    assert garbled.other_mb == 0.0
+
+
+def test_no_other_traffic_notice_after_the_watcher_was_unreadable():
+    high = traystate.view(status(backup_other_mb_month=30.0), True, NOW)
+    problem = traystate.view(None, True, NOW)
+    assert "Mobile data used by other traffic" not in titles(problem, high)
 
 
 def test_notices_a_direct_start_once():

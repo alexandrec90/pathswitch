@@ -61,6 +61,7 @@ class Guard:
         self.usage_path = STATE_DIR / "usage.json"
         self.enabled = True
         self.ledger = load_ledger(self.usage_path)
+        self._last_account: float | None = None
         self.budget: str | None = usage.exhausted(self.ledger, caps)
 
     def read_switch(self) -> bool:
@@ -75,14 +76,31 @@ class Guard:
             self.enabled = enabled
         return enabled
 
-    def account(self, subinterfaces: str, backups: set[str]) -> None:
+    def account(
+        self,
+        subinterfaces: str,
+        backups: set[str],
+        now: float | None = None,
+        sent: usage.Routing | None = None,
+    ) -> None:
         """Count what the backup networks carried since the last reading (usage.py), from
         the IPv4 and IPv6 ``netsh interface ... show subinterfaces`` tables together:
         whatever crosses a backup counts, IPv6 included, though pathswitch routes only
-        IPv4, because Windows may send IPv6 over it on its own (2026-12-13)."""
+        IPv4, because Windows may send IPv6 over it on its own (2026-12-13).
+
+        ``sent`` is what pathswitch itself sent: the backup carrying the game's tunnel, the
+        tunnel adapter, and ``probing_s`` > 0 while a routed game has the backups probed,
+        which is turned into the seconds since the last reading (``now``, monotonic)."""
         totals = usage.parse_subinterfaces(subinterfaces)
+        routing = sent or usage.Routing()
+        if now is not None:
+            elapsed = 0.0 if self._last_account is None else max(0.0, now - self._last_account)
+            self._last_account = now
+            routing = usage.Routing(
+                routing.carrying, routing.tunnel, elapsed if routing.probing_s else 0.0
+            )
         self.ledger = usage.update(
-            self.ledger, dt.date.today().isoformat(), totals, backups, self.caps
+            self.ledger, dt.date.today().isoformat(), totals, backups, self.caps, routing
         )
         budget = usage.exhausted(self.ledger, self.caps)
         if budget != self.budget:
@@ -122,6 +140,7 @@ class Guard:
             "budget": self.budget,
             "backup_mb_today": round(self.ledger.day_bytes / usage.MB, 1),
             "backup_mb_month": round(self.ledger.month_bytes / usage.MB, 1),
+            "backup_other_mb_month": round(self.ledger.other_bytes / usage.MB, 1),
             "cap_mb_today": self.caps.daily_bytes // usage.MB,
             "cap_mb_month": self.caps.monthly_bytes // usage.MB,
         }

@@ -4,7 +4,16 @@
 #
 # It reads the watcher's log (C:\ProgramData\netlog\pathswitch.log): each game launch is
 # logged with the path chosen for the session (direct or through the relay) and the main
-# network's last half hour as the watcher measured it.
+# network's last half hour as the watcher measured it. And it reads what the owner felt:
+# D2R's servers pinged once a second during play (d2r-*.csv, checks/game_check.py),
+# through whichever path carried the game, and the watcher's per-minute rows of every
+# network (checks/path_check.py) for how quickly the game left a spiking one.
+#
+# The owner asked for "whatever is fastest": the bound is the latency to the game's
+# server the owner plays with, not which path a launch took. relay_when_steady is
+# printed with the numbers: each such launch pays the relay's ~20 ms, the symptom.
+# (checks/always-protected.toml, a later request, forbids direct launches, so the
+# latency here has to be won without them or the owner decides between the two.)
 
 request = "Could switch not be automatic? That's the whole purpose of the exercise: automatically switch me to whatever is fastest. (Chosen: auto mode, direct when the main network has been steady, through the relay when it has been shaky.) Connection is really bad right now, any way to improve? (Chosen: switch faster on a night when the main network keeps spiking.)"
 symptom = "Every routed session paid the relay's ~20 ms (55 ms to the game server instead of 31-36 ms direct) even when Rogers was steady, and felt as input delay between teleports; on 2026-12-14 Rogers spiked to 130-220 ms every 10-15 minutes and the game waited 20 s of each spike before leaving it."
@@ -13,9 +22,11 @@ on = "DESKTOP-ML5F3PJ"
 
 run = [
   '"{python}" "{checkout}\checks\launch_check.py" report C:\ProgramData\netlog --days 7',
+  '"{python}" "{checkout}\checks\game_check.py" report C:\ProgramData\netlog --days 7',
+  '"{python}" "{checkout}\checks\path_check.py" report C:\ProgramData\netlog --days 7',
 ]
 
-# Launches decided by auto mode in the last week: the feature is in use.
+# Launches decided in the last week: the feature is in use.
 [measure.launches]
 min = 1
 
@@ -24,5 +35,21 @@ min = 1
 [measure.direct_when_unsteady]
 max = 0
 
-# Quick switching on a spiky night is measured by checks/best-path.toml's
-# worse_minutes_pct (6.3% over the week before this change, against a 5% maximum).
+# Play measured by the game's own server pings in the last week.
+[measure.play_minutes]
+min = 30
+
+# The median round trip to the game's servers during play: at most 40 ms, the fastest
+# route's 31-36 ms with a little room, not the relay's 55.
+[measure.game_rtt_p50_ms]
+max = 40
+
+# Switching faster on a spiky night: minutes the game stayed on a clearly worse network
+# (25 ms of score and 40% lower) at most 5% of routed play...
+[measure.worse_minutes_pct]
+max = 5
+
+# ...and stalls of two seconds or more (130-220 ms spikes, or no answer) at most six an
+# hour of play.
+[measure.stalls_per_hour]
+max = 6

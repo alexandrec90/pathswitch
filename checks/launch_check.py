@@ -10,6 +10,8 @@ and prints ``name = value`` lines for checks/launch-mode.toml:
   launches              launches logged in the last --days days
   direct_launches       of those, sent direct (for the owner's numbers)
   direct_when_unsteady  direct launches with a bad spell, or under ten minutes measured
+  relay_when_steady     relay launches although the main network had been steady: each
+                        pays the relay's ~20 ms for the whole session
 
 A missing log prints zero launches, which fails: auto mode is not running.
 
@@ -32,17 +34,24 @@ MIN_STEADY_MIN = 10  # launchmode.MIN_HISTORY_S in minutes
 
 
 def measure(lines: list[str], since: dt.datetime) -> dict[str, int]:
-    launches = direct = unsteady = 0
+    launches = direct = unsteady = relay_steady = 0
     for line in lines:
         m = LINE.match(line)
         if m is None or dt.datetime.fromisoformat(m.group(1)) < since:
             continue
         launches += 1
+        shaky = int(m.group(4)) > 0 or int(m.group(3)) < MIN_STEADY_MIN
         if m.group(2) == "direct":
             direct += 1
-            if int(m.group(4)) > 0 or int(m.group(3)) < MIN_STEADY_MIN:
-                unsteady += 1
-    return {"launches": launches, "direct_launches": direct, "direct_when_unsteady": unsteady}
+            unsteady += shaky
+        else:
+            relay_steady += not shaky
+    return {
+        "launches": launches,
+        "direct_launches": direct,
+        "direct_when_unsteady": unsteady,
+        "relay_when_steady": relay_steady,
+    }
 
 
 def read(log_dir: Path, since: dt.datetime) -> dict[str, int]:

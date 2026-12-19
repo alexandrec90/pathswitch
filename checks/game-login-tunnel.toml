@@ -18,10 +18,17 @@ request = "I just got disconnected from rogers - does system work? I think ipv6 
 symptom = "D2R was disconnected from Battle.net during a routed session while Rogers lost packets: its login connection went to 2604:5580:22::2210:92bc port 1119 over Ethernet's IPv6, outside the tunnel, which carries only IPv4 (2026-12-14 23:37)."
 asked = "2026-12-14"
 on = "DESKTOP-ML5F3PJ"
+# The connections are only there to count while the owner plays a routed game: the
+# check waits for a run during one.
+case = "routed_session"
 
 run = [
   '"{python}" "{checkout}\checks\login_check.py" report',
 ]
+
+# A routed D2R session was running when measured, so the counts below saw real play.
+[measure.routed_session]
+min = 1
 
 # Login connections of the running game that are outside the tunnel in a routed session.
 [measure.logins_outside_tunnel]

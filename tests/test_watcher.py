@@ -356,12 +356,40 @@ def test_guard_counts_backup_bytes_and_trips_the_cap(tmp_path):
 
 def test_refresh_interfaces_accounts_only_backups(w, monkeypatch):
     seen = {}
-    monkeypatch.setattr(w.guard, "account", lambda text, backups: seen.update(b=backups))
+    monkeypatch.setattr(
+        w.guard, "account", lambda text, backups, now, sent: seen.update(b=backups, s=sent)
+    )
     monkeypatch.setattr(watcher.winnet, "usable_paths", lambda *a, **k: list(w.paths))
     w.refresh_interfaces()
     assert seen["b"] == {"Phone"}
+    assert seen["s"] == usage.Routing(tunnel="pathswitch")  # no game: nothing of ours on it
     for p in w.probers.values():
         p.stop.set()
+
+
+def test_sent_on_backups_names_the_backup_carrying_the_game(w):
+    w.game_on = True
+    w.selector.current = "Phone"
+    sent = watcher.sent_on_backups
+    assert sent(w, w.paths) == usage.Routing("Phone", "pathswitch", 1.0)
+    w.selector.current = None  # on the primary: probes only
+    assert sent(w, w.paths) == usage.Routing(None, "pathswitch", 1.0)
+    w.guard.budget = "daily backup data cap reached (500 MB)"  # backups not even probed
+    assert sent(w, w.paths).probing_s == 0.0
+    assert sent(w, []) == usage.Routing(tunnel="pathswitch")
+
+
+def test_guard_turns_probing_into_seconds_between_readings(tmp_path):
+    guard = Guard(usage.Caps(100 * 1024 * 1024, 1000 * 1024 * 1024), lambda m: None, dry=True)
+    guard.ledger = usage.Ledger()
+    sent = usage.Routing(None, "pathswitch", 1.0)
+    guard.account(SUBS.format(wifi=0, eth=0), {"Phone"}, now=100.0, sent=sent)
+    guard.account(SUBS.format(wifi=4096, eth=0), {"Phone"}, now=104.0, sent=sent)
+    # four seconds of probes explain 4 kB on the backup; nothing is left as other traffic
+    assert guard.ledger.other_bytes == 0
+    guard.account(SUBS.format(wifi=4096 + 9000, eth=0), {"Phone"}, now=105.0, sent=sent)
+    assert guard.ledger.other_bytes == 9000 - usage.PROBE_BYTES_PER_S
+    assert guard.summary()["backup_other_mb_month"] == 0.0
 
 
 def test_append_stats_writes_a_header_once(tmp_path):

@@ -1,6 +1,7 @@
 import datetime as dt
 import json
 
+import pytest
 from scriptload import load_script
 
 usage_check = load_script("usage_check", "checks/usage_check.py")
@@ -12,8 +13,15 @@ MB = 1024 * 1024
 
 def test_usage_measure_reads_ledger():
     ledger = {"updated": "2026-12-13T21:59:30", "month_bytes": 50 * MB, "over_cap_bytes": 2 * MB}
+    ledger.update(game_bytes=40 * MB, other_bytes=10 * MB)
     m = usage_check.measure(ledger, NOW)
-    assert m == {"over_cap_mb": 2.0, "ledger_age_s": 30.0, "backup_mb_month": 50.0}
+    assert m == {
+        "over_cap_mb": 2.0,
+        "ledger_age_s": 30.0,
+        "backup_mb_month": 50.0,
+        "game_mb_month": 40.0,
+        "other_mb_month": 10.0,
+    }
 
 
 def test_usage_measure_defaults_missing_counters_to_zero():
@@ -36,7 +44,13 @@ def test_usage_main_prints_measures(tmp_path, capsys):
     p.write_text(json.dumps({"updated": dt.datetime.now().isoformat()}), encoding="utf-8")
     assert usage_check.main(["report", str(p)]) == 0
     names = [line.split(" = ")[0] for line in capsys.readouterr().out.splitlines()]
-    assert names == ["over_cap_mb", "ledger_age_s", "backup_mb_month"]
+    assert names == [
+        "over_cap_mb",
+        "ledger_age_s",
+        "backup_mb_month",
+        "game_mb_month",
+        "other_mb_month",
+    ]
 
 
 def test_tray_running_matches_only_the_tray_script():
@@ -53,3 +67,132 @@ def test_tray_running_matches_only_the_tray_script():
 def test_status_age():
     assert tray_check.status_age({"time": "2026-12-13T21:59:50"}, NOW) == 10.0
     assert tray_check.status_age({"time": "2026-12-13T22:00:10"}, NOW) == 0.0
+
+
+# ---- the off switch, really toggled ----
+
+ROUTES = """\
+Network Destination        Netmask          Gateway       Interface  Metric
+          0.0.0.0          0.0.0.0      192.168.0.1    192.168.0.246     25
+        10.66.0.0    255.255.255.0         On-link         10.66.0.2      5
+        10.66.0.2  255.255.255.255         On-link         10.66.0.2    261
+      10.66.0.255  255.255.255.255         On-link         10.66.0.2    261
+        224.0.0.0        240.0.0.0         On-link         10.66.0.2    261
+  255.255.255.255  255.255.255.255         On-link         10.66.0.2    261
+     66.40.184.0    255.255.248.0         10.66.0.1        10.66.0.2      5
+"""
+
+
+def test_tunnel_routes_counts_only_game_routes_into_the_tunnel():
+    assert tray_check.tunnel_routes(ROUTES, "10.66.0.2") == 1
+    assert tray_check.tunnel_routes(ROUTES.splitlines()[0], "10.66.0.2") == 0
+
+
+def test_switch_on_reads_the_owner_switch_like_the_watcher():
+    assert tray_check.switch_on('{"enabled": false}') == 0
+    assert tray_check.switch_on('{"enabled": true}') == 1
+    assert tray_check.switch_on(None) == 1  # no file: never turned off
+    assert tray_check.switch_on("{half") == 1
+
+
+def test_wait_for_times_the_condition_or_reports_a_miss(monkeypatch):
+    assert tray_check.wait_for(lambda: True, 5.0) == 0.0
+    monkeypatch.setattr(tray_check.time, "sleep", lambda s: None)
+    assert tray_check.wait_for(lambda: False, 0.01, step_s=0.0) == 10.0
+
+
+class FakeWatcher:
+    """Answers the switch in status.json the way the real watcher does, or not at all."""
+
+    def __init__(self, tmp_path, monkeypatch, obeys=True):
+        self.control = tmp_path / "control.json"
+        self.control.write_text('{"enabled": true}', encoding="utf-8")
+        monkeypatch.setattr(tray_check, "CONTROL", self.control)
+        monkeypatch.setattr(tray_check, "_status", self.status)
+        monkeypatch.setattr(tray_check, "connect_ms", lambda host, port: 120)
+        monkeypatch.setattr(tray_check.time, "sleep", lambda s: None)
+        monkeypatch.setattr(tray_check, "WAIT_S", 0.01)
+        self.obeys = obeys
+        self.routes = ""
+        monkeypatch.setattr(tray_check, "_output", lambda *a: self.routes)
+
+    def status(self):
+        enabled = json.loads(self.control.read_text(encoding="utf-8"))["enabled"]
+        return {"enabled": enabled if self.obeys else True}
+
+
+def test_toggle_test_measures_the_watcher_obeying_and_leaves_it_on(tmp_path, monkeypatch):
+    fake = FakeWatcher(tmp_path, monkeypatch)
+    m = tray_check.toggle_test("10.66.0.2")
+    assert m == {
+        "switch_writable": 1,
+        "off_obeyed_s": 0.0,
+        "routes_left_off": 0,
+        "net_ms_off": 120,
+        "back_on_s": 0.0,
+    }
+    assert json.loads(fake.control.read_text(encoding="utf-8")) == {"enabled": True}
+
+
+def test_toggle_test_shows_a_watcher_that_ignores_the_switch(tmp_path, monkeypatch):
+    fake = FakeWatcher(tmp_path, monkeypatch, obeys=False)
+    fake.routes = ROUTES
+    m = tray_check.toggle_test("10.66.0.2")
+    assert m["off_obeyed_s"] >= 10.0
+    assert m["routes_left_off"] == 1
+    assert json.loads(fake.control.read_text(encoding="utf-8")) == {"enabled": True}
+
+
+def test_toggle_test_reports_an_unwritable_switch(tmp_path, monkeypatch):
+    monkeypatch.setattr(tray_check, "CONTROL", tmp_path / "missing-dir" / "control.json")
+    assert tray_check.toggle_test("10.66.0.2") == tray_check.UNTESTED
+
+
+def test_report_values_from_the_kept_test_or_failing(tmp_path):
+    assert tray_check.report_values(None, NOW)["test_age_h"] > 48
+    kept = {**tray_check.UNTESTED, "switch_writable": 1, "time": "2026-12-13T20:00:00"}
+    p = tmp_path / "t.json"
+    p.write_text(json.dumps(kept), encoding="utf-8")
+    values = tray_check.report_values(tray_check.load_last(p), NOW)
+    assert values["test_age_h"] == 2.0
+    assert values["switch_writable"] == 1
+    p.write_text('{"time": "2026-12-13T20:00:00"}', encoding="utf-8")
+    assert tray_check.load_last(p) is None
+    assert tray_check.load_last(tmp_path / "none.json") is None
+
+
+def test_last_test_path_is_per_user(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert tray_check.last_test_path() == tmp_path / "pathswitch" / "offswitch-test.json"
+
+
+def run_main(tmp_path, monkeypatch, capsys, status, cmd="report"):
+    fake = FakeWatcher(tmp_path, monkeypatch)
+    monkeypatch.setattr(tray_check, "_status", lambda: {**fake.status(), **status})
+    monkeypatch.setattr(tray_check, "STATE", tmp_path)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr(tray_check, "command_lines", lambda: "pythonw pathswitch\\tray.py")
+    assert tray_check.main([cmd]) == 0
+    out = capsys.readouterr().out
+    return dict(line.split(" = ") for line in out.splitlines())
+
+
+def test_main_toggles_when_idle_and_keeps_the_result(tmp_path, monkeypatch, capsys):
+    fresh = {"time": dt.datetime.now().isoformat(timespec="seconds"), "game": False}
+    out = run_main(tmp_path, monkeypatch, capsys, fresh)
+    assert out["tray_running"] == "1"
+    assert out["off_obeyed_s"] == "0.0"
+    assert out["test_age_h"] == "0.0"
+    assert (tmp_path / "pathswitch" / "offswitch-test.json").exists()
+
+
+def test_main_never_toggles_during_a_game(tmp_path, monkeypatch, capsys):
+    playing = {"time": dt.datetime.now().isoformat(timespec="seconds"), "game": True}
+    monkeypatch.setattr(tray_check, "toggle_test", lambda ip: pytest.fail("toggled during a game"))
+    out = run_main(tmp_path, monkeypatch, capsys, playing)
+    assert float(out["test_age_h"]) > 48  # no test kept yet: failing values, not a pass
+
+
+def test_main_switch_and_running(tmp_path, monkeypatch, capsys):
+    assert run_main(tmp_path, monkeypatch, capsys, {}, "switch") == {"on": "1"}
+    assert run_main(tmp_path, monkeypatch, capsys, {}, "running") == {"tray_running": "1"}

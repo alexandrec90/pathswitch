@@ -12,18 +12,46 @@ asked = "2026-12-13"
 # The PC that plays and runs the watcher.
 on = "DESKTOP-ML5F3PJ"
 
+#
+# It also reads the watcher's log for each move of the game to another network and the
+# scores it moved on (no move for a small difference), the data ledger for what crossed
+# the backup networks that was not the game (no YouTube on the hotspot), and the game's
+# own server pings once a second during play (d2r-*.csv, checks/game_check.py: the 1-4 s
+# stalls).
+
 run = [
   '"{python}" "{checkout}\checks\path_check.py" report C:\ProgramData\netlog --days 7',
+  '"{python}" "{checkout}\checks\game_check.py" report C:\ProgramData\netlog --days 7',
+  '"{python}" "{checkout}\checks\usage_check.py" report C:\ProgramData\pathswitch\usage.json',
 ]
 
 # Enough real play measured on two or more networks for the result to mean anything.
 [measure.game_minutes]
 min = 30
 
-# Minutes the game spent on a clearly worse network (by 50 ms of latency-plus-loss score).
+# Minutes the game spent on a clearly worse network: by 25 ms of latency-plus-loss score
+# and the better one 40% lower (was 50 ms alone, which let 45 ms beside 8 ms pass).
 [measure.worse_minutes_pct]
 max = 5
 
 # Networks are discovered, not named in config: at least two measured during play.
 [measure.networks_seen]
 min = 2
+
+# Moves of the game to a network that was better by less than that clear difference:
+# never switch for a small difference.
+[measure.small_switches]
+max = 0
+
+# MB this month that crossed a backup network and was not the game's tunnel (nor the
+# watcher's probes): YouTube or any other data-heavy traffic on the hotspot.
+[measure.other_mb_month]
+max = 50
+
+# Seconds of play in which no game server answered within 150 ms.
+[measure.stall_pct]
+max = 2
+
+# Stalls of two seconds or more per hour of play (the owner's 1-4 s, once a minute).
+[measure.stalls_per_hour]
+max = 6
