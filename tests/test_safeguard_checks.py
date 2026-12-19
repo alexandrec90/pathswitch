@@ -21,6 +21,7 @@ def test_usage_measure_reads_ledger():
         "backup_mb_month": 50.0,
         "game_mb_month": 40.0,
         "other_mb_month": 10.0,
+        "split_recorded": 1.0,
     }
 
 
@@ -28,6 +29,19 @@ def test_usage_measure_defaults_missing_counters_to_zero():
     m = usage_check.measure({"updated": "2026-12-13T22:00:00"}, NOW)
     assert m["over_cap_mb"] == 0.0
     assert m["backup_mb_month"] == 0.0
+
+
+def test_usage_ledger_from_a_watcher_without_the_split_says_so():
+    # 2026-12-19: the installed watcher predated #39; its ledger had no split, and the
+    # check read that as 0 MB of other traffic.
+    old = {"updated": "2026-12-13T22:00:00", "month_bytes": 900 * MB}
+    assert usage_check.measure(old, NOW)["split_recorded"] == 0.0
+    new = dict(old, game_bytes=0, other_bytes=0)
+    assert usage_check.measure(new, NOW)["split_recorded"] == 1.0
+
+
+def test_usage_missing_ledger_records_no_split():
+    assert usage_check.MISSING["split_recorded"] == 0.0
 
 
 def test_usage_read_missing_or_garbled_ledger_fails(tmp_path):
@@ -50,6 +64,7 @@ def test_usage_main_prints_measures(tmp_path, capsys):
         "backup_mb_month",
         "game_mb_month",
         "other_mb_month",
+        "split_recorded",
     ]
 
 
