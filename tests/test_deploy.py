@@ -192,6 +192,30 @@ def test_real_python_prefers_the_base_interpreter(tmp_path, monkeypatch):
     assert deploy.real_python() == str(tmp_path / "python.exe")
 
 
+def _link(target, alias):
+    """A directory junction on Windows, as uv's `cpython-3.14-...` alias is; a symlink elsewhere."""
+    try:
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(alias))
+    except (ImportError, AttributeError):
+        alias.symlink_to(target, target_is_directory=True)
+
+
+def test_real_python_resolves_a_junction_the_system_task_would_refuse(tmp_path, monkeypatch):
+    """The SYSTEM task may not traverse a junction a user made ("The path cannot be
+    traversed because it contains an untrusted mount point"), and uv reaches its Python
+    through one: a deploy run as `python` registered a watcher that could never start."""
+    real = tmp_path / "cpython-3.14.11"
+    real.mkdir()
+    (real / "python.exe").write_bytes(b"")
+    alias = tmp_path / "cpython-3.14"
+    _link(real, alias)
+    monkeypatch.setattr(deploy.sys, "base_prefix", str(alias))
+    assert deploy.real_python() == str((real / "python.exe").resolve())
+    assert "cpython-3.14.11" in deploy.real_python()
+
+
 def test_real_python_falls_back_to_the_running_interpreter(tmp_path, monkeypatch):
     monkeypatch.setattr(deploy.sys, "base_prefix", str(tmp_path / "none"))
     assert deploy.real_python() == str(deploy.Path(deploy.sys.executable).resolve())

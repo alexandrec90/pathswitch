@@ -132,9 +132,12 @@ def simultaneous_connections_cmd() -> list[str]:
 
 
 def real_python() -> str:
-    """The interpreter itself, not a launcher shim, so SYSTEM can start it directly."""
+    """The interpreter itself, not a launcher shim, so SYSTEM can start it directly.
+
+    Resolved, because SYSTEM may not traverse a junction a user made ("untrusted mount
+    point"), and uv reaches its Python through one (``cpython-3.14-...``)."""
     exe = Path(sys.base_prefix) / "python.exe"
-    return str(exe if exe.exists() else Path(sys.executable).resolve())
+    return str(exe.resolve() if exe.exists() else Path(sys.executable).resolve())
 
 
 def windowless(python_exe: str) -> str:
