@@ -18,6 +18,11 @@ Prints ``name = value`` lines for checks/off-switch.toml:
 running tray started before C:\\Program Files\\pathswitch\\VERSION was written. A tray
 that started before the install still runs the old build's code.
 
+``logged`` prints tray_running and tray_log_behind_s: seconds by which
+C:\\ProgramData\\netlog\\tray.log was last written before the newest running tray
+started. The tray writes a line the moment it starts and one per notice it shows, so a
+tray that logs is 0 behind; with no log at all, NO_LOG.
+
 The test switches pathswitch off for a few seconds and back on. It never runs while a
 game is running (turning off would pull its routes and drop it) or while the owner has
 switched pathswitch off (``switch`` prints ``on = 0`` then, the check's owner_switch):
@@ -28,6 +33,7 @@ with its age. Before any test has run, they print failing values.
     python checks/tray_check.py running
     python checks/tray_check.py switch
     python checks/tray_check.py current
+    python checks/tray_check.py logged
 """
 
 from __future__ import annotations
@@ -53,6 +59,8 @@ FAILED_MS = 25000
 WAIT_S = 20.0
 STAMP = Path(r"C:\Program Files\pathswitch\VERSION")
 NO_TRAY = 999999.0
+TRAY_LOG = Path(r"C:\ProgramData\netlog\tray.log")
+NO_LOG = 999999.0
 UNTESTED = {
     "switch_writable": 0,
     "off_obeyed_s": 999999.0,
@@ -85,6 +93,25 @@ def tray_behind_install_s(started_lines: str, installed: float) -> float:
     if not starts:
         return NO_TRAY
     return round(max(0.0, installed - min(starts)), 1)
+
+
+def tray_log_behind_s(started_lines: str, logged: float | None) -> float:
+    """From ``<start epoch>\\t<command line>`` lines: seconds by which the log was last
+    written (``logged``, its mtime) before the newest running tray started; 0 when it was
+    written since. NO_TRAY when no tray runs, NO_LOG when there is no log."""
+    starts = []
+    for line in started_lines.splitlines():
+        epoch, _, cmd = line.partition("\t")
+        if tray_running(cmd):
+            try:
+                starts.append(float(epoch))
+            except ValueError:
+                continue
+    if not starts:
+        return NO_TRAY
+    if logged is None:
+        return NO_LOG
+    return round(max(0.0, max(starts) - logged), 1)
 
 
 def status_age(status: dict, now: dt.datetime) -> float:
@@ -243,7 +270,14 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("running")
     sub.add_parser("switch")
     sub.add_parser("current")
+    sub.add_parser("logged")
     args = ap.parse_args(argv)
+    if args.cmd == "logged":
+        lines = started_lines()
+        logged = TRAY_LOG.stat().st_mtime if TRAY_LOG.exists() else None
+        print(f"tray_running = {tray_running(lines)}")
+        print(f"tray_log_behind_s = {tray_log_behind_s(lines, logged)}")
+        return 0
     if args.cmd == "switch":
         print(f"on = {switch_on(_read(CONTROL))}")
         return 0

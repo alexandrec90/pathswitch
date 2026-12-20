@@ -1,0 +1,29 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`):
+# written from the owner's request, run by a checker that never saw the fix, and measured
+# again on every health run once it passes.
+#
+# On 2026-12-19 the tray popped a notice telling the owner to restart, and nothing kept
+# it: the tray wrote no file, and the watcher's log (C:\ProgramData\netlog\pathswitch.log,
+# writable by SYSTEM only) had no line for it, so neither the owner nor an agent could say
+# which notice it was or why. The tray now keeps C:\ProgramData\netlog\tray.log: a line
+# when it starts, and one for every notice it shows, with the reason behind it. This check
+# reads that log against the tray process that is running now, not the code.
+
+request = "Those errors should be logged. I believe it told me to restart but can't recall exactly."
+symptom = "On 2026-12-19 the tray showed a notice telling the owner to restart (\"pathswitch is not responding\"), and no file anywhere recorded that it was shown, when, or why."
+asked = "2026-12-19"
+on = "DESKTOP-ML5F3PJ"
+
+run = [
+  '"{python}" "{checkout}\checks\tray_check.py" logged',
+]
+
+# A tray is running on the owner's desktop.
+[measure.tray_running]
+min = 1
+
+# Seconds by which tray.log was last written before the newest running tray started.
+# The tray writes its start line the moment it starts, so a tray that logs is 0 behind;
+# a tray that keeps no log (the old build) leaves none, and prints 999999.
+[measure.tray_log_behind_s]
+max = 5

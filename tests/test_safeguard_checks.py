@@ -105,6 +105,39 @@ def test_tray_behind_install_without_a_tray_or_with_a_bad_line():
     assert tray_check.tray_behind_install_s("", 1.0) == tray_check.NO_TRAY
 
 
+def test_tray_log_behind_is_no_log_for_a_tray_that_keeps_none():
+    """2026-12-19: the running tray showed a restart notice and left no line anywhere."""
+    assert tray_check.tray_log_behind_s(f"1797665000\t{TRAY}", None) == tray_check.NO_LOG
+
+
+def test_tray_log_behind_is_zero_once_the_running_tray_has_written():
+    assert tray_check.tray_log_behind_s(f"1797665000\t{TRAY}", 1797665001.0) == 0.0
+
+
+def test_tray_log_behind_judges_the_newest_tray_against_an_older_log():
+    """A log left by an earlier tray does not stand for one started since."""
+    lines = f"1797600000\t{TRAY}\n1797665000\t{TRAY}"
+    assert tray_check.tray_log_behind_s(lines, 1797600001.0) == 64999.0
+
+
+def test_tray_log_behind_without_a_tray_or_with_a_bad_line():
+    assert tray_check.tray_log_behind_s(f"1797665000\t{WATCHER}", 1.0) == tray_check.NO_TRAY
+    assert tray_check.tray_log_behind_s(f"not-a-time\t{TRAY}", 1.0) == tray_check.NO_TRAY
+    assert tray_check.tray_log_behind_s("", None) == tray_check.NO_TRAY
+
+
+def test_logged_prints_both_measures(monkeypatch, tmp_path, capsys):
+    log = tmp_path / "tray.log"
+    log.write_text("x\n", encoding="utf-8")
+    monkeypatch.setattr(tray_check, "TRAY_LOG", log)
+    started = log.stat().st_mtime - 1
+    monkeypatch.setattr(tray_check, "started_lines", lambda: f"{started}\t{TRAY}")
+    assert tray_check.main(["logged"]) == 0
+    out = capsys.readouterr().out
+    assert "tray_running = 1" in out
+    assert "tray_log_behind_s = 0.0" in out
+
+
 def test_status_age():
     assert tray_check.status_age({"time": "2026-12-13T21:59:50"}, NOW) == 10.0
     assert tray_check.status_age({"time": "2026-12-13T22:00:10"}, NOW) == 0.0

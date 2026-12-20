@@ -225,6 +225,18 @@ def test_view_stale_or_missing_status_is_a_problem():
     assert traystate.view(status(time="garbage"), True, NOW).kind == traystate.PROBLEM
 
 
+def test_problem_reason_says_why_the_watcher_looks_unresponsive():
+    """2026-12-19: a 'not responding' notice left nothing to say which cause it was."""
+    unreadable = traystate.problem_reason(None, NOW, "PermissionError: [WinError 32] in use")
+    assert unreadable == "status.json unreadable: PermissionError: [WinError 32] in use"
+    assert traystate.problem_reason(None, NOW) == "status.json unreadable: no status"
+    stale = traystate.problem_reason(status(time="2026-12-13T21:59:00"), NOW)
+    assert stale == "status.json last written 2026-12-13T21:59:00, 60 s ago (limit 30 s)"
+    garbled = traystate.problem_reason(status(time="garbage"), NOW)
+    assert garbled == "status.json has no valid time: 'garbage'"
+    assert "no valid time" in traystate.problem_reason({}, NOW)
+
+
 def test_view_normal_backup_and_limit():
     ok = traystate.view(status(), True, NOW)
     assert ok.kind == traystate.OK
