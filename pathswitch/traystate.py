@@ -34,6 +34,17 @@ def _age(status: dict, now: dt.datetime) -> float:
         return float("inf")
 
 
+def problem_reason(status: dict | None, now: dt.datetime, read_error: str = "") -> str:
+    """Why ``view`` would call the watcher not responding, for the tray's log: the
+    notice tells the owner what to do, the log has to tell someone what happened."""
+    if status is None:
+        return f"status.json unreadable: {read_error or 'no status'}"
+    age = _age(status, now)
+    if age == float("inf"):
+        return f"status.json has no valid time: {status.get('time')!r}"
+    return f"status.json last written {status['time']}, {age:.0f} s ago (limit {STALE_S:.0f} s)"
+
+
 def view(status: dict | None, switch_on: bool, now: dt.datetime) -> View:
     """The icon's state. ``switch_on`` is the off switch as the tray last wrote or read it."""
     if not switch_on:

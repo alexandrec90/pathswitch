@@ -7,7 +7,8 @@ status.json and redraws; right-click for the menu:
   * Turn pathswitch OFF / ON: writes the off switch (pathswitch/control.py), which the
     watcher obeys within a second: every game route removed, nothing routed. Off survives a
     reboot. A reboot also clears every route pathswitch ever adds, whatever state it is in.
-  * Open log: the watcher's log in Notepad.
+  * Open log: the watcher's log in Notepad. The tray keeps its own beside it, tray.log:
+    a line when it starts, every notice it shows with the reason, and each recovery.
   * Quit tray: closes the icon only; the watcher keeps running.
 
 Icons: blue (i) normal, yellow (!) game on a backup network or a data cap reached,
@@ -34,6 +35,8 @@ from pathswitch.control import CONTROL_PATH, control_text, read_enabled
 
 LOG_PATH = Path(r"C:\ProgramData\netlog\pathswitch.log")
 STATUS_PATH = STATE_DIR / "status.json"
+# Users may create files in netlog (deploy.py's ACL), not write the watcher's log there.
+TRAY_LOG = LOG_PATH.with_name("tray.log")
 
 WM_DESTROY, WM_COMMAND, WM_TIMER, WM_NULL = 0x0002, 0x0111, 0x0113, 0x0000
 WM_LBUTTONUP, WM_RBUTTONUP, WM_APP = 0x0202, 0x0205, 0x8000
@@ -56,12 +59,39 @@ ICONS = {
 }
 
 
-def read_status(path: Path = STATUS_PATH) -> dict | None:
+def read_status_why(path: Path = STATUS_PATH) -> tuple[dict | None, str]:
+    """status.json as a dict, or None and why not (for the tray's log)."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
+    except (OSError, ValueError) as e:
+        return None, f"{type(e).__name__}: {e}"
+    if not isinstance(data, dict):
+        return None, f"not a JSON object: {type(data).__name__}"
+    return data, ""
+
+
+def read_status(path: Path = STATUS_PATH) -> dict | None:
+    return read_status_why(path)[0]
+
+
+def notice_line(title: str, text: str, why: str = "") -> str:
+    """The log line for a notice the tray shows: what the owner read, then why."""
+    line = f"NOTICE {title}: {text}"
+    return f"{line} [{why}]" if why else line
+
+
+def log_line(text: str, now: dt.datetime, path: Path = TRAY_LOG) -> bool:
+    """Append one line to the tray's log, stamped like the watcher's; False when Windows
+    refused. Every notice the tray shows goes here: a pop-up is gone in seconds, and the
+    watcher's log is SYSTEM's alone, so the owner's tray cannot write to it."""
+    stamp = now.strftime("%Y-%m-%d %H:%M:%S.") + f"{now.microsecond // 1000:03d}"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as f:
+            f.write(f"{stamp} {' '.join(text.split())}\n")
+    except OSError:
+        return False
+    return True
 
 
 def write_switch(enabled: bool, path: Path = CONTROL_PATH) -> bool:
@@ -171,15 +201,24 @@ class Tray:
         self.nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
         self.nid.uCallbackMessage = CALLBACK
         self.added = False
+        log_line(f"TRAY START pid {os.getpid()}: {Path(__file__).resolve()}", dt.datetime.now())
         self.refresh()
         u.SetTimer(self.hwnd, 1, 2000, None)
 
     # ---- drawing ----
     def refresh(self) -> None:
         self.switch_on = read_enabled(CONTROL_PATH, self.switch_on)
-        new = traystate.view(read_status(), self.switch_on, dt.datetime.now())
+        now = dt.datetime.now()
+        status, read_error = read_status_why()
+        new = traystate.view(status, self.switch_on, now)
         for title, text in traystate.notices(self.current, new):
-            self.notify(title, text, NIIF_WARNING)
+            why = ""
+            if new.kind == traystate.PROBLEM:
+                why = traystate.problem_reason(status, now, read_error)
+            self.notify(title, text, NIIF_WARNING, why)
+        was_problem = self.current is not None and self.current.kind == traystate.PROBLEM
+        if was_problem and new.kind != traystate.PROBLEM:
+            log_line(f"RECOVERED: {new.tip}", now)
         self.current = new
         self.nid.hIcon = self.user32.LoadIconW(None, ctypes.c_void_p(ICONS[new.kind]))
         self.nid.szTip = new.tip[:127]
@@ -189,7 +228,8 @@ class Tray:
         )
         self.added = True
 
-    def notify(self, title: str, text: str, flags: int = NIIF_INFO) -> None:
+    def notify(self, title: str, text: str, flags: int = NIIF_INFO, why: str = "") -> None:
+        log_line(notice_line(title, text, why), dt.datetime.now())
         self.nid.uFlags = NIF_INFO
         self.nid.szInfoTitle = title[:63]
         self.nid.szInfo = text[:255]
