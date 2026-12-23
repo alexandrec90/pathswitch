@@ -105,7 +105,7 @@ def status_age(status: dict, now: dt.datetime) -> float:
 
 
 def _output(*argv: str) -> str:
-    r = subprocess.run(  # noqa: S603 - argv are this module's own literals, never input
+    r = subprocess.run(  # argv are this module's own literals, never input
         argv, capture_output=True, text=True, check=False, creationflags=NO_WINDOW
     )
     return r.stdout

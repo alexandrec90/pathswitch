@@ -49,7 +49,7 @@ def automatic(profile: str) -> bool:
 
 
 def run(argv: list[str]) -> subprocess.CompletedProcess:
-    return subprocess.run(  # noqa: S603 - this module's own literals and the owner's config
+    return subprocess.run(  # argv: this module's own literals and the owner's config
         argv, capture_output=True, text=True, check=False, creationflags=NO_WINDOW
     )
 

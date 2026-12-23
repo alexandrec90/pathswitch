@@ -245,7 +245,7 @@ def _write_switch(enabled: bool) -> bool:
 
 
 def _output(*argv: str) -> str:
-    r = subprocess.run(  # noqa: S603 - argv are this module's own literals, never input
+    r = subprocess.run(  # argv are this module's own literals, never input
         argv, capture_output=True, text=True, check=False, creationflags=NO_WINDOW
     )
     return r.stdout
@@ -325,8 +325,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("alarms")
     args = ap.parse_args(argv)
     if args.cmd == "alarms":
-        for name, value in alarms(_read(TRAY_LOG) or "", dt.datetime.now()).items():
-            print(f"{name} = {value}")
+        for name, count in alarms(_read(TRAY_LOG) or "", dt.datetime.now()).items():
+            print(f"{name} = {count}")
         return 0
     if args.cmd == "logged":
         lines = started_lines()
