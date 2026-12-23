@@ -89,5 +89,50 @@ def test_tray_class_handles_every_menu_command():
     assert len({tray.CMD_TOGGLE, tray.CMD_LOG, tray.CMD_QUIT}) == 3
 
 
+class FakeShell:
+    """Stands in for user32 and shell32: draws nothing."""
+
+    def LoadIconW(self, *_):
+        return 0
+
+    def Shell_NotifyIconW(self, *_):
+        return 1
+
+
+def run_tray(monkeypatch, fresh_reads):
+    """The log lines of a tray whose reads find the watcher answering or not, in order."""
+    t = tray.Tray.__new__(tray.Tray)  # no window: only what refresh() uses
+    t.user32 = t.shell32 = FakeShell()
+    t.nid, t.added = tray.NOTIFYICONDATAW(), True
+    t.switch_on, t.current, t.told, t.bad_reads = True, None, None, 0
+    lines = []
+    monkeypatch.setattr(tray, "log_line", lambda text, now: lines.append(text))
+    monkeypatch.setattr(tray, "read_enabled", lambda path, last: True)
+    for fresh in fresh_reads:
+        doc = {"time": dt.datetime.now().isoformat(), "primary": "Ethernet"}
+        answer = (doc, "") if fresh else (None, "PermissionError: in use")
+        monkeypatch.setattr(tray, "read_status_why", lambda answer=answer: answer)
+        t.refresh()
+        assert t.current.kind == ("ok" if fresh else "problem")  # the icon never waits
+    return [line.split(":")[0] for line in lines], lines
+
+
+def test_refresh_logs_a_short_problem_without_a_notice(monkeypatch):
+    heads, lines = run_tray(monkeypatch, [True, False, False, True])
+    assert heads == ["UNANSWERED", "RECOVERED"]
+    assert lines[0] == "UNANSWERED: status.json unreadable: PermissionError: in use"
+
+
+def test_refresh_notifies_once_of_a_problem_that_lasts(monkeypatch):
+    reads = [True] + [False] * (tray.traystate.PATIENCE_READS + 5) + [True]
+    heads, lines = run_tray(monkeypatch, reads)
+    assert heads == ["UNANSWERED", "NOTICE pathswitch is not responding", "RECOVERED"]
+    assert lines[1].endswith("[status.json unreadable: PermissionError: in use]")
+
+
+def test_refresh_at_the_trays_start_logs_only_the_recovery(monkeypatch):
+    assert run_tray(monkeypatch, [False, False, True])[0] == ["RECOVERED"]
+
+
 def test_every_view_kind_has_an_icon():
     assert set(tray.ICONS) == {"ok", "backup", "limit", "off", "problem"}

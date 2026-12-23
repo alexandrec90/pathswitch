@@ -8,7 +8,9 @@ status.json and redraws; right-click for the menu:
     watcher obeys within a second: every game route removed, nothing routed. Off survives a
     reboot. A reboot also clears every route pathswitch ever adds, whatever state it is in.
   * Open log: the watcher's log in Notepad. The tray keeps its own beside it, tray.log:
-    a line when it starts, every notice it shows with the reason, and each recovery.
+    a line when it starts, every notice it shows with the reason, and each time the
+    watcher stopped answering (UNANSWERED) and answered again (RECOVERED). The icon turns
+    red at once; the notice waits traystate.PATIENCE_S, as most such times are over by then.
   * Quit tray: closes the icon only; the watcher keeps running.
 
 Icons: blue (i) normal, yellow (!) game on a backup network or a data cap reached,
@@ -189,7 +191,9 @@ class Tray:
         self.shell32.Shell_NotifyIconW.argtypes = [w.DWORD, ctypes.POINTER(NOTIFYICONDATAW)]
         self.taskbar_created = u.RegisterWindowMessageW("TaskbarCreated")
         self.switch_on = read_enabled(CONTROL_PATH, True)
-        self.current: traystate.View | None = None
+        self.current: traystate.View | None = None  # what the icon shows
+        self.told: traystate.View | None = None  # what the owner knows of (traystate.settle)
+        self.bad_reads = 0
         self._proc = WNDPROC(self._wndproc)  # kept referenced for the window's lifetime
         hinst = ctypes.WinDLL("kernel32").GetModuleHandleW(None)
         wc = WNDCLASSW(lpfnWndProc=self._proc, hInstance=hinst, lpszClassName="pathswitch-tray")
@@ -201,9 +205,14 @@ class Tray:
         self.nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
         self.nid.uCallbackMessage = CALLBACK
         self.added = False
-        log_line(f"TRAY START pid {os.getpid()}: {Path(__file__).resolve()}", dt.datetime.now())
+        # checks/tray_check.py counts false alarms from the first start that says "notices after".
+        log_line(
+            f"TRAY START pid {os.getpid()}, notices after {traystate.PATIENCE_S:.0f} s: "
+            f"{Path(__file__).resolve()}",
+            dt.datetime.now(),
+        )
         self.refresh()
-        u.SetTimer(self.hwnd, 1, 2000, None)
+        u.SetTimer(self.hwnd, 1, int(traystate.READ_S * 1000), None)
 
     # ---- drawing ----
     def refresh(self) -> None:
@@ -211,10 +220,14 @@ class Tray:
         now = dt.datetime.now()
         status, read_error = read_status_why()
         new = traystate.view(status, self.switch_on, now)
-        for title, text in traystate.notices(self.current, new):
-            why = ""
-            if new.kind == traystate.PROBLEM:
-                why = traystate.problem_reason(status, now, read_error)
+        why = ""
+        if new.kind == traystate.PROBLEM:
+            why = traystate.problem_reason(status, now, read_error)
+        before = self.told
+        self.told, self.bad_reads = traystate.settle(before, new, self.bad_reads)
+        if self.bad_reads == 1 and before is not None:
+            log_line(f"UNANSWERED: {why}", now)
+        for title, text in traystate.notices(before, self.told):
             self.notify(title, text, NIIF_WARNING, why)
         was_problem = self.current is not None and self.current.kind == traystate.PROBLEM
         if was_problem and new.kind != traystate.PROBLEM:
