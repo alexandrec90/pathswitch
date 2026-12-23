@@ -84,8 +84,8 @@ def status_age(now: dt.datetime) -> float:
 
 
 def _wlan(what: str) -> str:
-    r = subprocess.run(  # noqa: S603 - args are this module's own literals, never input
-        ["netsh", "wlan", "show", what],  # noqa: S607 - netsh ships in System32, always on PATH
+    r = subprocess.run(  # args are this module's own literals, never input
+        ["netsh", "wlan", "show", what],  # netsh ships in System32, always on PATH
         capture_output=True,
         text=True,
         check=False,
