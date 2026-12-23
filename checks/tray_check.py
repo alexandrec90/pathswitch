@@ -23,6 +23,10 @@ C:\\ProgramData\\netlog\\tray.log was last written before the newest running tra
 started. The tray writes a line the moment it starts and one per notice it shows, so a
 tray that logs is 0 behind; with no log at all, NO_LOG.
 
+``alarms`` prints, from tray.log, problems_logged (times the watcher stopped answering),
+false_alarms (notices for one over within BLIP_S) and missed_alarms (no notice for one
+that lasted over LASTING_S); see ``alarms``.
+
 The test switches pathswitch off for a few seconds and back on. It never runs while a
 game is running (turning off would pull its routes and drop it) or while the owner has
 switched pathswitch off (``switch`` prints ``on = 0`` then, the check's owner_switch):
@@ -34,6 +38,7 @@ with its age. Before any test has run, they print failing values.
     python checks/tray_check.py switch
     python checks/tray_check.py current
     python checks/tray_check.py logged
+    python checks/tray_check.py alarms
 """
 
 from __future__ import annotations
@@ -61,6 +66,9 @@ STAMP = Path(r"C:\Program Files\pathswitch\VERSION")
 NO_TRAY = 999999.0
 TRAY_LOG = Path(r"C:\ProgramData\netlog\tray.log")
 NO_LOG = 999999.0
+BLIP_S = 20.0 # a problem over this soon was not worth a notice
+LASTING_S = 30.0  # one that lasted this long was
+STAMP_LEN = len("2026-12-22 10:58:39.520")
 UNTESTED = {
     "switch_writable": 0,
     "off_obeyed_s": 999999.0,
@@ -112,6 +120,49 @@ def tray_log_behind_s(started_lines: str, logged: float | None) -> float:
     if logged is None:
         return NO_LOG
     return round(max(0.0, max(starts) - logged), 1)
+
+
+def alarm_lines(log: str) -> list[tuple[dt.datetime, str]]:
+    """tray.log's stamped lines, from the first start of a tray that waits before it
+    notifies; all of them when none ever started."""
+    out = []
+    for line in log.splitlines():
+        try:
+            stamp = dt.datetime.fromisoformat(line[:STAMP_LEN])
+        except ValueError:
+            continue
+        out.append((stamp, line[STAMP_LEN:].strip()))
+    for i, (_, text) in enumerate(out):
+        if text.startswith("TRAY START") and "notices after" in text:
+            return out[i:]
+    return out
+
+
+def alarms(log: str, now: dt.datetime) -> dict[str, int]:
+    """What the owner was told of each time the watcher stopped answering. A problem runs
+    from its first line (UNANSWERED, or the notice in a log without those) to RECOVERED, or
+    to ``now`` for one still going; one cut short by the tray restarting has no known
+    length and is only counted."""
+    count = {"problems_logged": 0, "false_alarms": 0, "missed_alarms": 0}
+    began: dt.datetime | None = None
+    told = False
+    for stamp, text in alarm_lines(log):
+        notice = text.startswith("NOTICE pathswitch is not responding")
+        if notice or text.startswith("UNANSWERED"):
+            if began is None:
+                began, told = stamp, False
+                count["problems_logged"] += 1
+            told = told or notice
+        elif text.startswith("TRAY START"):
+            began = None
+        elif text.startswith("RECOVERED") and began is not None:
+            lasted = (stamp - began).total_seconds()
+            count["false_alarms"] += told and lasted <= BLIP_S
+            count["missed_alarms"] += not told and lasted > LASTING_S
+            began = None
+    if began is not None and not told and (now - began).total_seconds() > LASTING_S:
+        count["missed_alarms"] += 1
+    return count
 
 
 def status_age(status: dict, now: dt.datetime) -> float:
@@ -271,7 +322,12 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("switch")
     sub.add_parser("current")
     sub.add_parser("logged")
+    sub.add_parser("alarms")
     args = ap.parse_args(argv)
+    if args.cmd == "alarms":
+        for name, value in alarms(_read(TRAY_LOG) or "", dt.datetime.now()).items():
+            print(f"{name} = {value}")
+        return 0
     if args.cmd == "logged":
         lines = started_lines()
         logged = TRAY_LOG.stat().st_mtime if TRAY_LOG.exists() else None

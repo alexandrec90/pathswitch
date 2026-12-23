@@ -13,6 +13,12 @@ from dataclasses import dataclass, replace
 
 OTHER_STEP_MB = 25.0  # each time this much more non-game data crosses a backup, say so
 STALE_S = 30.0  # the watcher writes every 5 s; three times that and more is not answering
+READ_S = 2.0  # how often the tray reads the status
+# Further reads a problem must last before the owner is told. Seven notices from 2026-12-20
+# to 2026-12-22 were each over in 2 to 19 s: a PC out of memory or just awake, or one
+# refused read. Counted in reads, not clock time, so hours asleep do not use the wait up.
+PATIENCE_READS = 12
+PATIENCE_S = PATIENCE_READS * READ_S
 
 OK, BACKUP, LIMIT, OFF, PROBLEM = "ok", "backup", "limit", "off", "problem"
 
@@ -84,6 +90,18 @@ def _game_text(status: dict) -> str:
     if status.get("wary"):
         return "game protected, quick to switch (main network spiky)"
     return "game protected"
+
+
+def settle(told: View | None, new: View, bad_reads: int) -> tuple[View | None, int]:
+    """(the view the owner should know of now, problem reads in a row). ``told`` is the one
+    they knew of: it stands while a new problem is younger than PATIENCE_READS, so a short
+    one raises no notice, and what changed during it is still told once it is over."""
+    if new.kind != PROBLEM:
+        return new, 0
+    bad_reads += 1
+    if told is None or told.kind == PROBLEM or bad_reads > PATIENCE_READS:
+        return new, bad_reads
+    return told, bad_reads
 
 
 def notices(before: View | None, after: View) -> list[tuple[str, str]]:

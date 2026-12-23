@@ -138,6 +138,63 @@ def test_logged_prints_both_measures(monkeypatch, tmp_path, capsys):
     assert "tray_log_behind_s = 0.0" in out
 
 
+OLD_ALARMS = """\
+2026-12-20 09:23:55.058 TRAY START pid 19008: tray.py
+2026-12-20 14:11:08.592 NOTICE pathswitch is not responding: Right-click [9399 s ago]
+2026-12-20 14:11:12.493 RECOVERED: pathswitch on
+2026-12-22 09:52:55.377 TRAY START pid 11080: tray.py
+2026-12-22 09:52:59.473 RECOVERED: pathswitch on
+2026-12-22 10:58:39.520 NOTICE pathswitch is not responding: Right-click [30 s ago]
+2026-12-22 10:58:47.651 RECOVERED: pathswitch on
+"""
+WAITING_START = "2026-12-22 12:00:00.000 TRAY START pid 1, notices after 16 s: tray.py\n"
+LATER = dt.datetime(2026, 12, 22, 13, 0, 0)
+
+
+def counts(log, now=LATER):
+    return tuple(tray_check.alarms(log, now).values())  # logged, false, missed
+
+
+def test_alarms_counts_the_notices_that_prompted_the_request():
+    """2026-12-22: told to turn off or restart for a problem over 8 s later."""
+    assert counts(OLD_ALARMS) == (2, 2, 0)
+    assert counts("") == (0, 0, 0)
+
+
+def test_alarms_counts_only_from_the_first_tray_that_waits():
+    assert counts(OLD_ALARMS + WAITING_START) == (0, 0, 0)
+    blip = "2026-12-22 12:10:00.000 UNANSWERED: stale\n2026-12-22 12:10:08.000 RECOVERED: on\n"
+    assert counts(OLD_ALARMS + WAITING_START + blip) == (1, 0, 0)
+
+
+def test_alarms_wants_a_notice_for_a_problem_that_lasts():
+    began = WAITING_START + "2026-12-22 12:10:00.000 UNANSWERED: stale\n"
+    notice = "2026-12-22 12:10:16.000 NOTICE pathswitch is not responding: x\n"
+    over = "2026-12-22 12:11:00.000 RECOVERED: on\n"
+    assert counts(began + notice + over) == (1, 0, 0)
+    assert counts(began + over) == (1, 0, 1)
+    assert counts(began) == (1, 0, 1)  # still going, never told
+    assert counts(began, dt.datetime(2026, 12, 22, 12, 10, 5)) == (1, 0, 0)
+
+
+def test_alarms_ignores_other_lines_and_a_problem_cut_by_a_restart():
+    log = WAITING_START + "garbled\n2026-12-22 12:09:00.000 NOTICE Game moved to Wi-Fi: x\n"
+    assert counts(log) == (0, 0, 0)
+    log += "2026-12-22 12:10:00.000 UNANSWERED: stale\n"
+    log += "2026-12-22 12:50:00.000 TRAY START pid 2, notices after 16 s: tray.py\n"
+    log += "2026-12-22 12:50:04.000 RECOVERED: on\n"
+    assert counts(log) == (1, 0, 0)
+
+
+def test_alarms_command_reads_the_tray_log(monkeypatch, tmp_path, capsys):
+    log = tmp_path / "tray.log"
+    log.write_text(OLD_ALARMS, encoding="utf-8")
+    monkeypatch.setattr(tray_check, "TRAY_LOG", log)
+    assert tray_check.main(["alarms"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out == ["problems_logged = 2", "false_alarms = 2", "missed_alarms = 0"]
+
+
 def test_status_age():
     assert tray_check.status_age({"time": "2026-12-13T21:59:50"}, NOW) == 10.0
     assert tray_check.status_age({"time": "2026-12-13T22:00:10"}, NOW) == 0.0

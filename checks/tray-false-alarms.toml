@@ -1,0 +1,39 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`):
+# written from the owner's request, run by a checker that never saw the fix, and measured
+# again on every health run once it passes.
+#
+# On 2026-12-22 at 10:58:39 the tray told the owner "pathswitch is not responding" and to
+# turn it off or restart the PC. The watcher had stalled for 35 s and the tray logged it
+# recovered 8 s after the notice. Both notices of 2026-12-20 were the same: over in 4 s and
+# in 2 s. The owner agreed to be told only when the problem lasts another 15 s or so, with
+# the short ones still logged. Four more notices followed that day, over in 6 to 19 s, so
+# the bar here is 20 s: 15 would have let two of the seven through.
+# This check reads the owner's real C:\ProgramData\netlog\tray.log.
+#
+# It counts from the first start of a tray that says it waits ("notices after" on its TRAY
+# START line), so the notices that prompted the request do not count against the fix. While
+# no such tray has ever started, it counts the whole log, and is red.
+
+request = "I just got a notification that \"pathswitch is not responding\". Why? [Offered: notify only if the problem lasts another 15 seconds or so, while still logging the short ones.] please do"
+symptom = "The tray told the owner pathswitch was not responding, and to turn it off or restart, for problems that were over 2 to 19 seconds later: seven times from 2026-12-20 to 2026-12-22."
+asked = "2026-12-22"
+on = "DESKTOP-ML5F3PJ"
+case = "problems_logged"
+
+run = [
+  '"{python}" "{checkout}\checks\tray_check.py" alarms',
+]
+
+# Times the watcher stopped answering, as the tray logged them, shown to the owner or not.
+# Until one happens there is nothing to judge, so the check waits for it.
+[measure.problems_logged]
+min = 1
+
+# "Not responding" notices shown for a problem that was over within 20 s of the tray first
+# seeing it.
+[measure.false_alarms]
+max = 0
+
+# Problems that lasted over 30 s and were never shown: a real failure must still be told.
+[measure.missed_alarms]
+max = 0

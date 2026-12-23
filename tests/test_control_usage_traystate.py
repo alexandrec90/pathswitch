@@ -278,6 +278,49 @@ def test_notices_on_moves_caps_problems_and_primary_change():
     assert traystate.notices(None, ok) == []
 
 
+def told_over(views):
+    """The notice titles the owner gets as the tray reads ``views`` one after another."""
+    told, bad, out = None, 0, []
+    for v in views:
+        before = told
+        told, bad = traystate.settle(before, v, bad)
+        out += titles(before, told)
+    return out
+
+
+OK_VIEW = traystate.view(status(), True, NOW)
+PROBLEM_VIEW = traystate.view(None, True, NOW)
+
+
+def test_a_short_problem_raises_no_notice():
+    """2026-12-22: 'turn off or restart' for a watcher that was back 8 s later."""
+    blip = [OK_VIEW] + [PROBLEM_VIEW] * traystate.PATIENCE_READS + [OK_VIEW]
+    assert told_over(blip * 3) == []
+
+
+def test_the_wait_outlasts_every_false_alarm_seen():
+    assert 19 < traystate.PATIENCE_S < traystate.STALE_S
+
+
+def test_a_lasting_problem_is_told_once():
+    lasting = [OK_VIEW] + [PROBLEM_VIEW] * (traystate.PATIENCE_READS + 1)
+    assert told_over(lasting) == ["pathswitch is not responding"]
+    assert told_over([*lasting, PROBLEM_VIEW, PROBLEM_VIEW, OK_VIEW]) == [
+        "pathswitch is not responding"
+    ]
+
+
+def test_a_change_during_a_short_problem_is_still_told():
+    moved = traystate.view(status(primary="Wi-Fi"), True, NOW)
+    assert told_over([OK_VIEW, PROBLEM_VIEW, moved]) == ["All traffic now on Wi-Fi"]
+    backup = traystate.view(status(game=True, active="Wi-Fi"), True, NOW)
+    assert told_over([backup, PROBLEM_VIEW, backup]) == []
+
+
+def test_a_problem_at_the_trays_start_is_not_a_change():
+    assert told_over([PROBLEM_VIEW, OK_VIEW]) == []
+
+
 def test_view_says_how_the_game_travels():
     direct = traystate.view(status(session="direct"), True, NOW)
     assert "game direct" in direct.tip
