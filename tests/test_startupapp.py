@@ -71,7 +71,7 @@ def test_value_is_none_for_an_answer_without_the_entry():
         ("not hex", False),
         (ON, False),
         ("060000000000000000000000", False),
-        ("01000000A4C8C2FE9270DD01", True),  # a switching time  # pragma: allowlist secret
+        ("01000000A4C8C2FE9270DD01", True),  # pragma: allowlist secret
         (startupapp.OFF, True),
     ],
 )
