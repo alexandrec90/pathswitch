@@ -49,7 +49,7 @@ def service_cmd(tunnel: str, on: bool) -> list[str]:
 def start_watcher() -> str | None:
     """Ask Windows to start the watcher; why it would not, or None."""
     try:
-        r = subprocess.run(
+        r = subprocess.run(  # noqa: S603 - start_cmd() is a fixed argv, nothing in it is input
             start_cmd(),
             capture_output=True,
             text=True,

@@ -81,7 +81,7 @@ def test_a_killed_tray_reads_as_gone():
     """The real mutex, held by a process that is killed, as a crash would end the tray."""
     name = f"Local\\pathswitch-test-{uuid.uuid4()}"
     assert lifetime.tray_open(name) is False
-    holder = subprocess.Popen(
+    holder = subprocess.Popen(  # noqa: S603 - this interpreter, running the HOLDER above
         [sys.executable, "-c", HOLDER, name],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
