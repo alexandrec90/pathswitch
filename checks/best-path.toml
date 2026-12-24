@@ -19,6 +19,10 @@ on = "DESKTOP-ML5F3PJ"
 # own server pings once a second during play (d2r-*.csv, checks/game_check.py: the 1-4 s
 # stalls).
 
+owner_switch = [
+  '"{python}" "{checkout}\checks\tray_check.py" switch',
+]
+
 run = [
   '"{python}" "{checkout}\checks\path_check.py" report C:\ProgramData\netlog --days 7',
   '"{python}" "{checkout}\checks\game_check.py" report C:\ProgramData\netlog --days 7',

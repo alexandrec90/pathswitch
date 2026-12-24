@@ -69,6 +69,12 @@ def test_write_switch_writes_the_control_file(tmp_path):
     assert json.loads(p.read_text(encoding="utf-8")) == {"enabled": False}
 
 
+def test_write_switch_marks_a_quit_and_keeps_the_switch(tmp_path):
+    p = tmp_path / "control.json"
+    assert tray.write_switch(False, p, quitting=True) is True
+    assert json.loads(p.read_text(encoding="utf-8")) == {"enabled": False, "quit": True}
+
+
 def test_write_switch_reports_a_refusal(tmp_path):
     assert tray.write_switch(True, tmp_path / "missing-dir" / "control.json") is False
 
@@ -100,12 +106,14 @@ class FakeShell:
         return 1
 
 
-def run_tray(monkeypatch, fresh_reads, every_s=tray.traystate.READ_S):
+def run_tray(monkeypatch, fresh_reads, every_s=tray.traystate.READ_S, told=None):
     """The log lines of a tray whose reads find the watcher answering or not, in order."""
     t = tray.Tray.__new__(tray.Tray)  # no window: only what refresh() uses
     t.user32 = t.shell32 = FakeShell()
     t.nid, t.added = tray.NOTIFYICONDATAW(), True
-    t.switch_on, t.current, t.told, t.outage = True, None, None, None
+    t.switch_on, t.current, t.told, t.outage = True, None, told, None
+    t.asked = 0.0
+    monkeypatch.setattr(tray.lifetime, "start_watcher", lambda: None)
     lines = []
     monkeypatch.setattr(tray, "log_line", lambda text, now: lines.append(text))
     monkeypatch.setattr(tray, "read_enabled", lambda path, last: True)
@@ -115,7 +123,8 @@ def run_tray(monkeypatch, fresh_reads, every_s=tray.traystate.READ_S):
         answer = (doc, "") if fresh else (None, "PermissionError: in use")
         monkeypatch.setattr(tray, "read_status_why", lambda answer=answer: answer)
         t.refresh()
-        assert t.current.kind == ("ok" if fresh else "problem")  # the icon never waits
+        if told is None:
+            assert t.current.kind == ("ok" if fresh else "problem")  # the icon never waits
     return [line.split(":")[0] for line in lines], lines
 
 
@@ -151,4 +160,48 @@ def test_refresh_at_the_trays_start_logs_only_the_recovery(monkeypatch):
 
 
 def test_every_view_kind_has_an_icon():
-    assert set(tray.ICONS) == {"ok", "backup", "limit", "off", "problem"}
+    assert set(tray.ICONS) == {"ok", "backup", "limit", "off", "problem", "starting"}
+
+
+STARTING = tray.traystate.View(tray.traystate.STARTING, "pathswitch: starting")
+
+
+def test_a_watcher_that_starts_in_time_raises_no_alarm(monkeypatch):
+    assert run_tray(monkeypatch, [False, False, True], told=STARTING)[0] == ["RECOVERED"]
+
+
+def test_a_watcher_that_never_starts_is_told(monkeypatch):
+    heads, _ = run_tray(monkeypatch, [False] * 18, told=STARTING)
+    assert heads == ["NOTICE pathswitch is not responding"]
+
+
+def test_the_tray_starts_the_watcher_and_again_while_it_does_not_answer(monkeypatch):
+    t = tray.Tray.__new__(tray.Tray)
+    t.asked = None
+    asked, lines = [], []
+    monkeypatch.setattr(tray, "log_line", lambda text, now: lines.append(text))
+    monkeypatch.setattr(tray.lifetime, "start_watcher", lambda: asked.append(1) or "denied")
+    now = dt.datetime(2026, 12, 24, 12, 0, 0)
+    fresh = {"time": now.isoformat()}
+    t.ensure_watcher(fresh, now, 100.0)  # just opened: the status may be a killed watcher's
+    assert len(asked) == 1
+    t.ensure_watcher(fresh, now, 200.0)
+    assert len(asked) == 1
+    t.ensure_watcher(None, now, 210.0)
+    t.ensure_watcher(None, now, 212.0)  # one ask is still in hand
+    t.ensure_watcher(None, now, 215.0)
+    assert len(asked) == 3
+    assert lines == ["START REFUSED: denied"] * 3
+
+
+def test_quit_marks_the_quit_before_the_tray_goes(monkeypatch):
+    t = tray.Tray.__new__(tray.Tray)
+    done = []
+    t.switch_on, t.hwnd = True, 7
+    t.user32 = type("U", (), {"DestroyWindow": lambda self, h: done.append(("closed", h))})()
+    monkeypatch.setattr(tray, "log_line", lambda text, now: True)
+    monkeypatch.setattr(
+        tray, "write_switch", lambda on, quitting=False: done.append((on, quitting)) or True
+    )
+    t.command(tray.CMD_QUIT)
+    assert done == [(True, True), ("closed", 7)]

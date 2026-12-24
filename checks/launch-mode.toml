@@ -20,6 +20,10 @@ symptom = "Every routed session paid the relay's ~20 ms (55 ms to the game serve
 asked = "2026-12-14"
 on = "DESKTOP-ML5F3PJ"
 
+owner_switch = [
+  '"{python}" "{checkout}\checks\tray_check.py" switch',
+]
+
 run = [
   '"{python}" "{checkout}\checks\launch_check.py" report C:\ProgramData\netlog --days 7',
   '"{python}" "{checkout}\checks\game_check.py" report C:\ProgramData\netlog --days 7',

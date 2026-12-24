@@ -22,6 +22,10 @@ on = "DESKTOP-ML5F3PJ"
 # check waits for a run during one.
 case = "routed_session"
 
+owner_switch = [
+  '"{python}" "{checkout}\checks\tray_check.py" switch',
+]
+
 run = [
   '"{python}" "{checkout}\checks\login_check.py" report',
 ]

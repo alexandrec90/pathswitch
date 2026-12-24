@@ -19,6 +19,10 @@ asked = "2026-12-16"
 on = "DESKTOP-ML5F3PJ"
 case = "launches"
 
+owner_switch = [
+  '"{python}" "{checkout}\checks\tray_check.py" switch',
+]
+
 run = [
   '"{python}" "{checkout}\checks\launch_check.py" report C:\ProgramData\netlog --days 1',
   '"{python}" "{checkout}\checks\path_check.py" report C:\ProgramData\netlog --days 1',

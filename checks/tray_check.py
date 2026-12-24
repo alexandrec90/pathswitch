@@ -28,16 +28,22 @@ false_alarms (notices for one over within BLIP_S) and missed_alarms (no notice f
 that lasted over LASTING_S); see ``alarms``. They count from when this PC last installed
 pathswitch, which devkit's acceptance run hands over as DEVKIT_ACCEPTANCE_SINCE.
 
-``wanted`` prints ``on = 0`` while the owner has the tray switched off in Windows' Startup
-apps and none is running, else ``on = 1``: the owner_switch of the checks that need a tray.
+``wanted`` prints ``on = 1`` while the owner has pathswitch open, or on in Windows' Startup
+apps and not quit since, else ``on = 0``: the owner_switch of the checks that need it running.
 
 ``autostart`` prints startup_listed, 1 when the tray has an entry in Startup apps, and
 logon_triggers, how many triggers its scheduled task has: one would start the tray whatever
 that list says.
 
+``together`` prints startup_listed; own_starts, the triggers of the watcher's and the tray's
+tasks and a tunnel service that starts with Windows, each of which would start a part of
+pathswitch without the owner; and apart, how many of the watcher and the tunnel run while the
+tray does not, or the reverse, once that has had TOGETHER_S to settle.
+
 The test switches pathswitch off for a few seconds and back on. It never runs while a
 game is running (turning off would pull its routes and drop it) or while the owner has
-switched pathswitch off (``switch`` prints ``on = 0`` then, the check's owner_switch):
+switched pathswitch off or closed it (``switch`` prints ``on = 0`` then, the check's
+owner_switch):
 those runs report the last test, kept in %LOCALAPPDATA%\\pathswitch\\offswitch-test.json,
 with its age. Before any test has run, they print failing values.
 
@@ -49,6 +55,7 @@ with its age. Before any test has run, they print failing values.
     python checks/tray_check.py alarms
     python checks/tray_check.py wanted
     python checks/tray_check.py autostart
+    python checks/tray_check.py together
 """
 
 from __future__ import annotations
@@ -68,7 +75,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from pathswitch import startupapp
+from pathswitch import lifetime, startupapp
+from pathswitch.control import quit_asked
 
 STATE = Path(r"C:\ProgramData\pathswitch")
 CONTROL = STATE / "control.json"
@@ -81,8 +89,11 @@ STAMP = Path(r"C:\Program Files\pathswitch\VERSION")
 NO_TRAY = 999999.0
 TRAY_LOG = Path(r"C:\ProgramData\netlog\tray.log")
 NO_LOG = 999999.0
+TRAY_TASK = "pathswitch-tray"
 BLIP_S = 20.0  # a problem over this soon was not worth a notice
 LASTING_S = 30.0  # one that lasted this long was
+ANSWERS_S = 30.0  # the watcher rewrites its status every 5 s, and deletes it as it ends
+TOGETHER_S = 45.0
 STAMP_LEN = len("2026-12-22 10:58:39.520")
 UNTESTED = {
     "switch_writable": 0,
@@ -285,6 +296,54 @@ def triggers(task_xml: str) -> int:
     return len(re.findall(r"<\w+Trigger\b", task_xml))
 
 
+def wanted() -> bool:
+    """Whether the owner has pathswitch open, or on at sign-in and not quit since."""
+    if tray_running(command_lines()):
+        return True
+    return not startupapp.is_off(_run) and not quit_asked(CONTROL)
+
+
+def apart(tray: bool, status: dict, tunnel: bool, now: dt.datetime) -> int:
+    """How many of the watcher and the tunnel are not doing what the tray does. Holding a
+    routed game after the tray crashed is what they are for (pathswitch/lifetime.py)."""
+    try:
+        watcher = status_age(status, now) <= ANSWERS_S
+    except (KeyError, ValueError, TypeError):
+        watcher = False
+    if watcher and tunnel and not tray and status.get("game"):
+        return 0
+    return (watcher != tray) + (tunnel != tray)
+
+
+def tunnel_running(service: str) -> bool:
+    """From ``sc query``."""
+    return "RUNNING" in service
+
+
+def together(timeout_s: float = TOGETHER_S) -> dict[str, int]:
+    """The measures of checks/whole-process.toml."""
+    service = lifetime.service_name("pathswitch")
+
+    def count() -> int:
+        return apart(
+            bool(tray_running(command_lines())),
+            _status(),
+            tunnel_running(_output("sc", "query", service)),
+            dt.datetime.now(),
+        )
+
+    wait_for(lambda: count() == 0, timeout_s, step_s=3.0)
+    tasks = [_run(["schtasks", "/Query", "/TN", t, "/XML"]) for t in (lifetime.TASK, TRAY_TASK)]
+    # A task this account may not even read is the old one, which started by itself.
+    starts = sum(triggers(t.stdout) if t.returncode == 0 else 1 for t in tasks)
+    starts += "AUTO_START" in _output("sc", "qc", service)
+    return {
+        "startup_listed": int(startupapp.is_listed(_run)),
+        "own_starts": starts,
+        "apart": count(),
+    }
+
+
 def toggle_test(tunnel_ip: str) -> dict[str, float]:
     """Switch off, measure, switch back on. Always leaves the switch on."""
     if not _write_switch(False):
@@ -359,15 +418,19 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("alarms")
     sub.add_parser("wanted")
     sub.add_parser("autostart")
+    sub.add_parser("together")
     args = ap.parse_args(argv)
     if args.cmd == "wanted":
-        off = startupapp.is_off(_run) and not tray_running(command_lines())
-        print(f"on = {int(not off)}")
+        print(f"on = {int(wanted())}")
         return 0
     if args.cmd == "autostart":
         print(f"startup_listed = {int(startupapp.is_listed(_run))}")
-        task = _output("schtasks", "/Query", "/TN", "pathswitch-tray", "/XML")
+        task = _output("schtasks", "/Query", "/TN", TRAY_TASK, "/XML")
         print(f"logon_triggers = {triggers(task)}")
+        return 0
+    if args.cmd == "together":
+        for name, count in together().items():
+            print(f"{name} = {count}")
         return 0
     if args.cmd == "alarms":
         since = installed_since(os.environ.get("DEVKIT_ACCEPTANCE_SINCE", ""))
@@ -381,7 +444,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"tray_log_behind_s = {tray_log_behind_s(lines, logged)}")
         return 0
     if args.cmd == "switch":
-        print(f"on = {switch_on(_read(CONTROL))}")
+        print(f"on = {int(bool(switch_on(_read(CONTROL))) and wanted())}")
         return 0
     if args.cmd == "current":
         lines = started_lines()
@@ -399,7 +462,7 @@ def main(argv: list[str] | None = None) -> int:
         age = 999999.0
     print(f"status_age_s = {age:.1f}")
     kept = last_test_path()
-    if switch_on(_read(CONTROL)) and not status.get("game") and age <= 30:
+    if switch_on(_read(CONTROL)) and wanted() and not status.get("game") and age <= 30:
         try:
             config = json.loads(_read(STATE / "config.json") or "{}")
         except ValueError:

@@ -4,7 +4,7 @@ import pytest
 
 from pathswitch import traystate, usage
 from pathswitch.config import parse_config
-from pathswitch.control import control_text, parse_control, read_enabled
+from pathswitch.control import control_text, parse_control, quit_asked, read_enabled
 
 MB = usage.MB
 
@@ -379,3 +379,38 @@ def test_notices_a_direct_start_once():
 def test_toggle_label():
     assert "OFF" in traystate.toggle_label(True)
     assert "ON" in traystate.toggle_label(False)
+
+
+def test_a_quit_is_marked_beside_the_switch_and_cleared_by_the_next_write(tmp_path):
+    p = tmp_path / "control.json"
+    assert quit_asked(p) is False
+    p.write_text(control_text(False, quitting=True), encoding="utf-8")
+    assert quit_asked(p) is True
+    assert read_enabled(p, last=True) is False  # the switch itself is kept
+    p.write_text(control_text(False), encoding="utf-8")
+    assert quit_asked(p) is False
+    p.write_text("{", encoding="utf-8")
+    assert quit_asked(p) is False
+
+
+def test_a_starting_watcher_is_no_problem_until_the_owner_is_told():
+    starting = traystate.View(traystate.STARTING, "pathswitch: starting")
+    problem = traystate.View(traystate.PROBLEM, "x")
+    ok = traystate.View(traystate.OK, "on", primary="Ethernet", session="direct", other_mb=490.0)
+    assert traystate.shown(starting, problem) is starting
+    assert traystate.shown(problem, problem) is problem
+    assert traystate.shown(starting, ok) is ok
+    assert traystate.notices(starting, ok) == []  # nothing changed: the tray only just opened
+    assert traystate.notices(starting, problem)[0][0] == "pathswitch is not responding"
+
+
+def test_stale_is_a_missing_or_old_status():
+    now = dt.datetime(2026, 12, 24, 12, 0, 0)
+    assert traystate.stale(None, now) is True
+    assert traystate.stale({"time": "2026-12-24T11:59:55"}, now) is False
+    assert traystate.stale({"time": "2026-12-24T11:59:00"}, now) is True
+
+
+def test_quit_label_warns_of_the_running_game():
+    assert traystate.quit_label(False) == "Quit pathswitch"
+    assert "disconnects the running game" in traystate.quit_label(True)

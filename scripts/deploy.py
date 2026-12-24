@@ -4,9 +4,11 @@ Copies the pathswitch package and scripts/watcher.py to C:\\Program Files\\paths
 writes C:\\ProgramData\\pathswitch\\config.json from the flags given (the relay address,
 key and game list stay out of the repository), and registers the hidden SYSTEM task
 ``pathswitch``, replacing whatever version ran before. A routed game in progress is
-adopted by the new watcher, not broken. Also installs the tray icon (scripts/tray.py): an
-entry in Windows' Startup apps, off until the owner switches it on (pathswitch/startupapp.py),
-a Start menu shortcut, and the ``pathswitch-tray`` task, which has no trigger and is how this
+adopted by the new watcher, not broken. The watcher runs only while the tray (scripts/tray.py)
+is open, and the tray starts it (pathswitch/lifetime.py): with no tray, the one this script
+starts gives back what the old one held and ends. The tray gets an entry in Windows' Startup
+apps, off until the owner switches it on (pathswitch/startupapp.py), a Start menu shortcut,
+and the ``pathswitch-tray`` task, which has no trigger and is how this
 script starts a tray on the owner's desktop. A running tray is restarted on the new build; one
 that is switched off and not running stays so. Creates the off switch the tray writes
 (C:\\ProgramData\\pathswitch\\control.json, modifiable by Users) without ever overwriting
@@ -36,16 +38,21 @@ from xml.sax.saxutils import escape
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from pathswitch import launcher, startupapp
-from pathswitch.config import DEFAULT_PATH, parse_config
+from pathswitch import launcher, lifetime, startupapp
+from pathswitch.config import DEFAULT_PATH, Config, parse_config
 from pathswitch.control import CONTROL_PATH, control_text
 
 ROOT = Path(__file__).resolve().parent.parent
 INSTALL_DIR = Path(r"C:\Program Files\pathswitch")
-TASK_NAME = "pathswitch"
+TASK_NAME = lifetime.TASK
 TRAY_TASK = "pathswitch-tray"
 TRAY_PATTERN = "*pathswitch*tray.py*"
-SHORTCUT = Path(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\pathswitch tray.lnk")
+START_MENU = Path(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs")
+SHORTCUT = START_MENU / "pathswitch.lnk"
+OLD_SHORTCUT = START_MENU / "pathswitch tray.lnk"  # until 2026-12-24
+# The watcher's task: administrators and SYSTEM own it; whoever is signed in may read and run
+# it, so the unelevated tray can start it, and may change nothing about what it runs.
+TASK_ACCESS = "D:(A;;FA;;;BA)(A;;FA;;;SY)(A;;GRGX;;;IU)"
 ARTIFACT = ROOT / "logs" / "deploy.json"
 # "Minimize the number of simultaneous connections" (WcmSvc): 0 lets Wi-Fi stay up beside
 # Ethernet. Under Windows' default, Wi-Fi that dropped was not rejoined while Ethernet was
@@ -56,20 +63,13 @@ WCM_POLICY_KEY = (
 
 
 def task_xml(python_exe: str, script: str) -> str:
-    """Task Scheduler XML: SYSTEM, hidden, at boot plus every minute (IgnoreNew restarts a
-    crashed watcher within a minute), no time limit, runs on battery."""
+    """Task Scheduler XML: SYSTEM, hidden, no time limit, runs on battery. No trigger: the tray
+    starts it, and starts a crashed one again (IgnoreNew: never two)."""
     args = escape(f'"{script}"')
     return f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><Description>Game tunnel path watcher (pathswitch)</Description></RegistrationInfo>
-  <Triggers>
-    <BootTrigger><Enabled>true</Enabled></BootTrigger>
-    <TimeTrigger>
-      <StartBoundary>2026-01-01T00:00:00</StartBoundary>
-      <Enabled>true</Enabled>
-      <Repetition><Interval>PT1M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>
-    </TimeTrigger>
-  </Triggers>
+  <Triggers />
   <Principals>
     <Principal id="Author"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal>
   </Principals>
@@ -79,7 +79,6 @@ def task_xml(python_exe: str, script: str) -> str:
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
     <Hidden>true</Hidden>
-    <StartWhenAvailable>true</StartWhenAvailable>
     <Enabled>true</Enabled>
   </Settings>
   <Actions Context="Author">
@@ -87,6 +86,20 @@ def task_xml(python_exe: str, script: str) -> str:
   </Actions>
 </Task>
 """
+
+
+def access_cmd() -> list[str]:
+    """powershell argv giving the watcher's task ``TASK_ACCESS``. Through the scheduler's API:
+    ``schtasks /Create`` ignores a SecurityDescriptor in the XML, and the tray was refused
+    (2026-12-24)."""
+    return [
+        "powershell",
+        "-NoProfile",
+        "-Command",
+        "$ErrorActionPreference = 'Stop'; $s = New-Object -ComObject Schedule.Service; "
+        f"$s.Connect(); $s.GetFolder('\\').GetTask('{TASK_NAME}')"
+        f".SetSecurityDescriptor('{TASK_ACCESS}', 0)",
+    ]
 
 
 def tray_task_xml(pythonw_exe: str, script: str) -> str:
@@ -118,6 +131,11 @@ def tray_task_xml(pythonw_exe: str, script: str) -> str:
 def control_acl_cmd(path: Path) -> list[str]:
     """icacls argv letting local Users modify the off switch, and only that file."""
     return ["icacls", str(path), "/grant", "*S-1-5-32-545:(M)"]
+
+
+def tunnel_on_demand_cmd(tunnel: str) -> list[str]:
+    """sc argv: the tunnel's service starts when the watcher starts it, not with Windows."""
+    return ["sc", "config", lifetime.service_name(tunnel), "start=", "demand"]
 
 
 def simultaneous_connections_cmd() -> list[str]:
@@ -283,6 +301,9 @@ def install(args: argparse.Namespace, report: dict) -> None:
         raise RuntimeError(f"reg add {WCM_POLICY_KEY} failed: {r.stdout}{r.stderr}")
     report["steps"].append("Wi-Fi may stay connected beside Ethernet (fMinimizeConnections=0)")
 
+    demand = _run(tunnel_on_demand_cmd(cfg.get("tunnel", Config.tunnel))).returncode == 0
+    report["steps"].append("tunnel " + ("starts with the watcher" if demand else "not installed"))
+
     # Stop the old watcher first; the new one adopts any routed game it left.
     _run(["schtasks", "/End", "/TN", TASK_NAME])
     _run(stop_processes_cmd("*pathswitch*watcher.py*"))
@@ -307,27 +328,29 @@ def install(args: argparse.Namespace, report: dict) -> None:
     report["steps"].append(f"task {TRAY_TASK} registered (no trigger)")
     launcher.build(pythonw, str(tray), INSTALL_DIR / launcher.EXE_NAME, _run)
     startupapp.ensure(f'"{INSTALL_DIR / launcher.EXE_NAME}"', _run)
-    r = _run(shortcut_cmd(pythonw, str(tray)))
+    r = _run(shortcut_cmd(INSTALL_DIR / launcher.EXE_NAME))
     if r.returncode != 0:
         raise RuntimeError(f"Start menu shortcut failed: {r.stdout}{r.stderr}")
+    for old in (OLD_SHORTCUT, INSTALL_DIR / launcher.OLD_EXE_NAME):
+        old.unlink(missing_ok=True)
     off = startupapp.is_off(_run)
-    report["steps"].append(f"tray in Startup apps ({'off' if off else 'on'}) and the Start menu")
+    report["steps"].append(f"in Startup apps ({'off' if off else 'on'}) and the Start menu")
     if off and not _run(find_processes_cmd(TRAY_PATTERN)).stdout.strip():
-        report["steps"].append("tray left closed: the owner has it off in Startup apps")
+        report["steps"].append("left closed: the owner has it off in Startup apps")
         return
     restart_tray()
     report["steps"].append("tray restarted on the new build")
 
 
-def shortcut_cmd(pythonw_exe: str, script: str) -> list[str]:
-    """powershell argv writing the Start menu shortcut, so a tray that is off at sign-in, and
-    with it the off switch, is one click away."""
+def shortcut_cmd(exe: Path) -> list[str]:
+    """powershell argv writing the Start menu shortcut to the launcher, so pathswitch is one
+    click away while it is off at sign-in."""
     return [
         "powershell",
         "-NoProfile",
         "-Command",
         f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{SHORTCUT}'); "
-        f"$s.TargetPath = '{pythonw_exe}'; $s.Arguments = '\"{script}\"'; $s.Save()",
+        f"$s.TargetPath = '{exe}'; $s.Save()",
     ]
 
 
@@ -385,8 +408,12 @@ def register(name: str, xml_text: str) -> None:
 
 
 def register_task(script: Path) -> None:
-    """Register the hidden SYSTEM task for ``script`` and start it; raise on failure."""
+    """Register the hidden SYSTEM task for ``script``, let the tray run it, and start it;
+    raise on failure."""
     register(TASK_NAME, task_xml(real_python(), str(script)))
+    r = _run(access_cmd())
+    if r.returncode != 0:
+        raise RuntimeError(f"letting the tray start {TASK_NAME} failed: {r.stdout}{r.stderr}")
     r = _run(["schtasks", "/Run", "/TN", TASK_NAME])
     if r.returncode != 0:
         raise RuntimeError(f"schtasks /Run failed: {r.stdout}{r.stderr}")

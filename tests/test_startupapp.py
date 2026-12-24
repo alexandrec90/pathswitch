@@ -8,23 +8,29 @@ from pathswitch import startupapp
 
 
 class FakeReg:
-    """reg.exe over {key: (kind, data)}, answering in its own format."""
+    """reg.exe over {key: (kind, data)}, answering in its own format; ``old`` holds the
+    values under the entry's old name."""
 
-    def __init__(self, values=None, fail=False):
-        self.values = dict(values or {})
+    def __init__(self, values=None, fail=False, old=None):
+        self.new, self.old = dict(values or {}), dict(old or {})
+        self.values = self.new
         self.fail = fail
 
     def __call__(self, argv):
-        key = argv[2]
+        key, name = argv[2], argv[argv.index("/v") + 1]
+        values = self.old if name == startupapp.OLD_NAME else self.new
+        if argv[1] == "delete":
+            gone = values.pop(key, None)
+            return subprocess.CompletedProcess(argv, int(gone is None), "", "")
         if argv[1] == "add":
             if self.fail:
                 return subprocess.CompletedProcess(argv, 1, "", "Access is denied.")
-            self.values[key] = (argv[argv.index("/t") + 1], argv[argv.index("/d") + 1])
+            values[key] = (argv[argv.index("/t") + 1], argv[argv.index("/d") + 1])
             return subprocess.CompletedProcess(argv, 0, "", "")
-        if key not in self.values:
+        if key not in values:
             return subprocess.CompletedProcess(argv, 1, "", "ERROR: unable to find")
-        kind, data = self.values[key]
-        out = f"\nHKEY_LOCAL_MACHINE\\X\n    {startupapp.NAME}    {kind}    {data}\n\n"
+        kind, data = values[key]
+        out = f"\nHKEY_LOCAL_MACHINE\\X\n    {name}    {kind}    {data}\n\n"
         return subprocess.CompletedProcess(argv, 0, out, "")
 
 
@@ -82,3 +88,20 @@ def test_add_cmd_overwrites_without_asking():
 def test_ensure_raises_when_reg_refuses():
     with pytest.raises(RuntimeError, match="reg add .* failed: Access is denied"):
         startupapp.ensure(COMMAND, FakeReg(fail=True))
+
+
+@pytest.mark.parametrize(("before", "off"), [(ON, False), (startupapp.OFF, True)])
+def test_the_renamed_entry_keeps_the_owners_choice_and_replaces_the_old(before, off):
+    reg = FakeReg(
+        old={
+            startupapp.RUN_KEY: ("REG_SZ", "old.exe"),
+            startupapp.APPROVED_KEY: ("REG_BINARY", before),
+        }
+    )
+    startupapp.ensure(COMMAND, reg)
+    assert startupapp.is_off(reg) is off
+    assert reg.old == {}
+
+
+def test_delete_cmd_does_not_ask():
+    assert startupapp.delete_cmd("K", "n") == ["reg", "delete", "K", "/v", "n", "/f"]

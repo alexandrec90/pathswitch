@@ -22,6 +22,7 @@ READ_S = 2.0  # how often the tray reads the status
 PATIENCE_S = 23.0
 
 OK, BACKUP, LIMIT, OFF, PROBLEM = "ok", "backup", "limit", "off", "problem"
+STARTING = "starting"  # the tray has just started the watcher, which takes some seconds
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,11 @@ def _age(status: dict, now: dt.datetime) -> float:
         return float("inf")
 
 
+def stale(status: dict | None, now: dt.datetime) -> bool:
+    """Whether the watcher is not answering: no status, or one it stopped rewriting."""
+    return status is None or _age(status, now) > STALE_S
+
+
 def problem_reason(status: dict | None, now: dt.datetime, read_error: str = "") -> str:
     """Why ``view`` would call the watcher not responding, for the tray's log: the
     notice tells the owner what to do, the log has to tell someone what happened."""
@@ -56,7 +62,7 @@ def view(status: dict | None, switch_on: bool, now: dt.datetime) -> View:
     """The icon's state. ``switch_on`` is the off switch as the tray last wrote or read it."""
     if not switch_on:
         return View(OFF, "pathswitch is OFF: games use the normal connection")
-    if status is None or _age(status, now) > STALE_S:
+    if status is None or stale(status, now):
         return View(PROBLEM, "pathswitch: watcher not responding (Turn off, or restart the PC)")
     v = _view(status)
     try:
@@ -128,7 +134,7 @@ def settle(
 
 def notices(before: View | None, after: View) -> list[tuple[str, str]]:
     """(title, text) notifications for what changed between two views."""
-    if before is None:
+    if before is None or (before.kind == STARTING and after.kind != PROBLEM):
         return []
     out: list[tuple[str, str]] = []
     if after.kind == BACKUP and (before.kind != BACKUP or before.active != after.active):
@@ -151,20 +157,22 @@ def notices(before: View | None, after: View) -> list[tuple[str, str]]:
                 "Right-click the icon and Turn off. Restarting the PC also clears its routes.",
             )
         )
-    if (
-        after.kind in (OK, BACKUP, LIMIT)
-        and before.primary is not None
-        and after.primary is not None
-        and after.primary != before.primary
-    ):
-        out.append(
-            (
-                f"All traffic now on {after.primary}",
-                f"Windows moved off {before.primary}. If {after.primary} is your phone, "
-                "everything is using mobile data.",
-            )
+    return out + _network_notices(before, after)
+
+
+def _network_notices(before: View, after: View) -> list[tuple[str, str]]:
+    """Windows itself moved everything to another network."""
+    if after.kind not in (OK, BACKUP, LIMIT) or before.primary is None or after.primary is None:
+        return []
+    if after.primary == before.primary:
+        return []
+    return [
+        (
+            f"All traffic now on {after.primary}",
+            f"Windows moved off {before.primary}. If {after.primary} is your phone, "
+            "everything is using mobile data.",
         )
-    return out
+    ]
 
 
 def _data_notices(before: View, after: View) -> list[tuple[str, str]]:
@@ -194,6 +202,17 @@ def _session_notices(before: View, after: View) -> list[tuple[str, str]]:
             f"{after.primary} has been steady for 30 min: fastest route, no failover this session.",
         )
     ]
+
+
+def shown(told: View, new: View) -> View:
+    """What the icon draws: ``new`` at once, except that a watcher still starting is not a
+    problem until the owner is told of it as one (``settle``)."""
+    return told if told.kind == STARTING and new.kind == PROBLEM else new
+
+
+def quit_label(game_on: bool) -> str:
+    """Quitting ends the watcher too, and with it a routed game's connection."""
+    return "Quit pathswitch (disconnects the running game)" if game_on else "Quit pathswitch"
 
 
 def toggle_label(switch_on: bool) -> str:

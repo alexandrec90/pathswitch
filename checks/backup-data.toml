@@ -18,6 +18,10 @@ on = "DESKTOP-ML5F3PJ"
 # the split has nothing to judge.
 case = "game_mb_month"
 
+owner_switch = [
+  '"{python}" "{checkout}\checks\tray_check.py" wanted',
+]
+
 run = [
   '"{python}" "{checkout}\checks\usage_check.py" report C:\ProgramData\pathswitch\usage.json',
   '"{python}" "{checkout}\checks\tray_check.py" running',
