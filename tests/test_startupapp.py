@@ -71,7 +71,7 @@ def test_value_is_none_for_an_answer_without_the_entry():
         ("not hex", False),
         (ON, False),
         ("060000000000000000000000", False),
-        ("01000000A4C8C2FE9270DD01", True),
+        ("01000000A4C8C2FE9270DD01", True),  # a switching time  # pragma: allowlist secret
         (startupapp.OFF, True),
     ],
 )
@@ -86,7 +86,7 @@ def test_add_cmd_overwrites_without_asking():
 
 
 def test_ensure_raises_when_reg_refuses():
-    with pytest.raises(RuntimeError, match="reg add .* failed: Access is denied"):
+    with pytest.raises(RuntimeError, match=r"reg add .* failed: Access is denied"):
         startupapp.ensure(COMMAND, FakeReg(fail=True))
 
 

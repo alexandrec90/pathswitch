@@ -18,8 +18,9 @@ from collections.abc import Callable
 
 NAME = "pathswitch"
 OLD_NAME = "pathswitch tray"  # until 2026-12-24, when the entry was the icon's alone
-RUN_KEY = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
-APPROVED_KEY = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+# Registry paths, which the secret scan takes for base64.
+RUN_KEY = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"  # pragma: allowlist secret
+APPROVED_KEY = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"  # pragma: allowlist secret
 OFF = "03" + "00" * 11  # what Windows writes for off, its time of switching left at zero
 
 Run = Callable[[list[str]], "subprocess.CompletedProcess[str]"]
