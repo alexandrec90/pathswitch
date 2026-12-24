@@ -1,5 +1,6 @@
 import datetime as dt
 import json
+from pathlib import Path
 
 import pytest
 from scriptload import load_script
@@ -9,6 +10,22 @@ tray_check = load_script("tray_check", "checks/tray_check.py")
 
 NOW = dt.datetime(2026, 12, 13, 22, 0, 0)
 MB = 1024 * 1024
+
+
+@pytest.fixture(autouse=True)
+def nothing_installed(tmp_path, monkeypatch):
+    """Point tray_check at an empty machine. 2026-12-24: a test read this PC's real
+    control.json and went red because the owner had quit the tray."""
+    machine = tmp_path / "machine"
+    for name, value in vars(tray_check).copy().items():
+        if isinstance(value, Path):
+            monkeypatch.setattr(tray_check, name, machine / name)
+    return machine
+
+
+def test_no_test_here_reads_the_installed_pathswitch(nothing_installed):
+    for name in ("STATE", "CONTROL", "STATUS", "STAMP", "TRAY_LOG"):
+        assert getattr(tray_check, name) == nothing_installed / name
 
 
 def test_usage_measure_reads_ledger():
