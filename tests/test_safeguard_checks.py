@@ -391,3 +391,60 @@ def test_triggers_counts_triggers_and_not_their_container():
 def test_main_switch_and_running(tmp_path, monkeypatch, capsys):
     assert run_main(tmp_path, monkeypatch, capsys, {}, "switch") == {"on": "1"}
     assert run_main(tmp_path, monkeypatch, capsys, {}, "running") == {"tray_running": "1"}
+
+
+FRESH = {"time": "2026-12-13T21:59:50"}
+
+
+@pytest.mark.parametrize(
+    ("tray", "status", "tunnel", "count"),
+    [
+        (True, FRESH, True, 0),
+        (False, {}, False, 0),
+        (False, FRESH, True, 2),  # 2026-12-24: the icon closed, all else running
+        (True, {}, False, 2),
+        (True, FRESH, False, 1),
+        (False, {"time": "2026-12-13T21:50:00"}, False, 0),
+        (False, {**FRESH, "game": True}, True, 0),  # holding a game after a tray crash
+    ],
+)
+def test_apart_counts_what_does_not_follow_the_tray(tray, status, tunnel, count):
+    assert tray_check.apart(tray, status, tunnel, NOW) == count
+
+
+def test_tunnel_running_reads_sc_query():
+    assert tray_check.tunnel_running("        STATE              : 4  RUNNING")
+    assert not tray_check.tunnel_running("        STATE              : 1  STOPPED")
+
+
+@pytest.mark.parametrize(
+    ("running", "off", "quit_", "want"),
+    [
+        (True, True, False, True),
+        (False, True, False, False),
+        (False, False, False, True),
+        (False, False, True, False),  # on at sign-in, but the owner quit it
+    ],
+)
+def test_wanted_reads_what_the_owner_chose(monkeypatch, tmp_path, running, off, quit_, want):
+    monkeypatch.setattr(tray_check, "command_lines", lambda: TRAY if running else "")
+    monkeypatch.setattr(tray_check.startupapp, "is_off", lambda _run: off)
+    control = tmp_path / "control.json"
+    control.write_text(json.dumps({"enabled": True, "quit": quit_}), encoding="utf-8")
+    monkeypatch.setattr(tray_check, "CONTROL", control)
+    assert tray_check.wanted() is want
+
+
+def test_together_counts_what_starts_by_itself(monkeypatch):
+    import subprocess
+
+    def run(argv):
+        denied = argv[:2] == ["schtasks", "/Query"] and argv[3] == "pathswitch"
+        out = "START_TYPE : 2   AUTO_START" if argv[:2] == ["sc", "qc"] else ""
+        return subprocess.CompletedProcess(argv, int(denied), out, "")
+
+    monkeypatch.setattr(tray_check, "_run", run)
+    monkeypatch.setattr(tray_check, "_status", dict)
+    monkeypatch.setattr(tray_check, "command_lines", str)
+    monkeypatch.setattr(tray_check.startupapp, "is_listed", lambda _run: True)
+    assert tray_check.together(0.0) == {"startup_listed": 1, "own_starts": 2, "apart": 0}

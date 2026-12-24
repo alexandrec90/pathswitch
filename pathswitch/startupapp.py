@@ -1,4 +1,7 @@
-"""The tray icon's entry in Windows' Startup apps list, which the owner switches on and off.
+"""pathswitch's entry in Windows' Startup apps list, which the owner switches on and off.
+
+It starts the tray, and the tray starts the rest (pathswitch/lifetime.py), so off means that
+nothing of pathswitch runs until the owner opens it.
 
 That list (Settings > Apps > Startup, and Task Manager) shows ``Run`` registry values and
 Startup folders, never a scheduled task, so the tray starts from a ``Run`` value: under
@@ -13,7 +16,8 @@ from __future__ import annotations
 import subprocess
 from collections.abc import Callable
 
-NAME = "pathswitch tray"
+NAME = "pathswitch"
+OLD_NAME = "pathswitch tray"  # until 2026-12-24, when the entry was the icon's alone
 RUN_KEY = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
 APPROVED_KEY = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
 OFF = "03" + "00" * 11  # what Windows writes for off, its time of switching left at zero
@@ -21,21 +25,25 @@ OFF = "03" + "00" * 11  # what Windows writes for off, its time of switching lef
 Run = Callable[[list[str]], "subprocess.CompletedProcess[str]"]
 
 
-def query_cmd(key: str) -> list[str]:
-    return ["reg", "query", key, "/v", NAME]
+def query_cmd(key: str, name: str = NAME) -> list[str]:
+    return ["reg", "query", key, "/v", name]
+
+
+def delete_cmd(key: str, name: str) -> list[str]:
+    return ["reg", "delete", key, "/v", name, "/f"]
 
 
 def add_cmd(key: str, kind: str, data: str) -> list[str]:
     return ["reg", "add", key, "/v", NAME, "/t", kind, "/d", data, "/f"]
 
 
-def value(answer: subprocess.CompletedProcess[str]) -> str | None:
+def value(answer: subprocess.CompletedProcess[str], name: str = NAME) -> str | None:
     """The entry's data from what ``reg query`` answered, None when there is no such value."""
     if answer.returncode != 0:
         return None
     for line in answer.stdout.splitlines():
-        name, kind, data = line.strip().partition("    REG_")
-        if name == NAME and kind:
+        found, kind, data = line.strip().partition("    REG_")
+        if found == name and kind:
             return data.partition("    ")[2].strip()
     return None
 
@@ -50,21 +58,24 @@ def switched_off(approval: str | None) -> bool:
 
 
 def is_off(run: Run) -> bool:
-    """Whether the owner has the tray switched off in Startup apps."""
+    """Whether the owner has pathswitch switched off in Startup apps."""
     return switched_off(value(run(query_cmd(APPROVED_KEY))))
 
 
 def is_listed(run: Run) -> bool:
-    """Whether the tray has an entry in Startup apps at all."""
+    """Whether pathswitch has an entry in Startup apps at all."""
     return value(run(query_cmd(RUN_KEY))) is not None
 
 
 def ensure(command: str, run: Run) -> None:
     """Point the entry at ``command``. A new one starts switched off, as the owner asked
-    (2026-12-24: this PC is short of memory); one already switched either way is left so."""
+    (2026-12-24: this PC is short of memory); one already switched either way is left so, under its old name too."""
     if value(run(query_cmd(APPROVED_KEY))) is None:
-        _add(add_cmd(APPROVED_KEY, "REG_BINARY", OFF), run)
+        old = value(run(query_cmd(APPROVED_KEY, OLD_NAME)), OLD_NAME)
+        _add(add_cmd(APPROVED_KEY, "REG_BINARY", old or OFF), run)
     _add(add_cmd(RUN_KEY, "REG_SZ", command), run)
+    for key in (RUN_KEY, APPROVED_KEY):
+        run(delete_cmd(key, OLD_NAME))  # fails when there is none, which is as good
 
 
 def _add(cmd: list[str], run: Run) -> None:

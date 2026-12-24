@@ -1,8 +1,9 @@
-"""Taskbar tray icon for pathswitch: shows what it is doing, and turns it off or on.
+"""pathswitch as the owner sees it: opening this starts it, quitting this ends it.
 
 Started in the owner's session by its entry in Windows' Startup apps, when the owner has that
-on, or from the Start menu's "pathswitch tray" (deploy.py installs both), under
-``pythonw.exe``: no console, no elevation. Every two seconds it reads the watcher's
+on, or from the Start menu's "pathswitch" (deploy.py installs both), under ``pythonw.exe``: no
+console, no elevation. It starts the watcher, and starts it again while it does not answer;
+the watcher ends when this does (pathswitch/lifetime.py). Every two seconds it reads the watcher's
 status.json and redraws; right-click for the menu:
 
   * Turn pathswitch OFF / ON: writes the off switch (pathswitch/control.py), which the
@@ -12,9 +13,10 @@ status.json and redraws; right-click for the menu:
     a line when it starts, every notice it shows with the reason, and each time the
     watcher stopped answering (UNANSWERED) and answered again (RECOVERED). The icon turns
     red at once; the notice waits traystate.PATIENCE_S, as most such times are over by then.
-  * Quit tray: closes the icon only; the watcher keeps running.
+  * Quit pathswitch: ends all of it, the watcher and the tunnel too. In a routed game the
+    menu says that this disconnects it.
 
-Icons: blue (i) normal, yellow (!) game on a backup network or a data cap reached,
+Icons: blue (i) normal or starting, yellow (!) game on a backup network or a data cap reached,
 red (x) off or the watcher not answering. Notifications for every change that costs
 mobile data (pathswitch/traystate.py). Windows-only, stdlib only (ctypes).
 """
@@ -34,7 +36,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from pathswitch import traystate
+from pathswitch import lifetime, traystate
 from pathswitch.config import STATE_DIR
 from pathswitch.control import CONTROL_PATH, control_text, read_enabled
 
@@ -57,6 +59,7 @@ CALLBACK = WM_APP + 1
 
 ICONS = {
     traystate.OK: IDI_INFORMATION,
+    traystate.STARTING: IDI_INFORMATION,
     traystate.BACKUP: IDI_WARNING,
     traystate.LIMIT: IDI_WARNING,
     traystate.OFF: IDI_ERROR,
@@ -109,11 +112,11 @@ def awake_s() -> float:
     return ticks.value / 1e7
 
 
-def write_switch(enabled: bool, path: Path = CONTROL_PATH) -> bool:
+def write_switch(enabled: bool, path: Path = CONTROL_PATH, quitting: bool = False) -> bool:
     """Write the off switch in place (the owner may modify that file but not create files
     beside it); False when Windows refused."""
     try:
-        path.write_text(control_text(enabled), encoding="utf-8")
+        path.write_text(control_text(enabled, quitting), encoding="utf-8")
     except OSError:
         return False
     return True
@@ -205,8 +208,14 @@ class Tray:
         self.shell32.Shell_NotifyIconW.argtypes = [w.DWORD, ctypes.POINTER(NOTIFYICONDATAW)]
         self.taskbar_created = u.RegisterWindowMessageW("TaskbarCreated")
         self.switch_on = read_enabled(CONTROL_PATH, True)
+        write_switch(self.switch_on)  # clears the mark an earlier quit left
+        self.game_on = False  # a routed game is running
+        self.asked: float | None = None  # when the watcher was last asked to start (awake_s)
         self.current: traystate.View | None = None  # what the icon shows
-        self.told: traystate.View | None = None  # what the owner knows of (traystate.settle)
+        # What the owner knows of (traystate.settle).
+        self.told: traystate.View | None = traystate.View(
+            traystate.STARTING, "pathswitch: starting"
+        )
         self.outage: traystate.Outage | None = None  # the watcher not answering, while it lasts
         self._proc = WNDPROC(self._wndproc)  # kept referenced for the window's lifetime
         hinst = WinDLL("kernel32").GetModuleHandleW(None)
@@ -226,28 +235,47 @@ class Tray:
             dt.datetime.now(),
         )
         self.refresh()
+        if not self.switch_on:
+            self.notify(
+                "pathswitch is still turned OFF",
+                "Games are not protected. Right-click the icon and turn it on.",
+            )
         u.SetTimer(self.hwnd, 1, int(traystate.READ_S * 1000), None)
+
+    # ---- the watcher ----
+    def ensure_watcher(self, status: dict | None, now: dt.datetime, awake: float) -> None:
+        """Start the watcher when the tray opens, and again while it does not answer."""
+        if self.asked is not None and (
+            not traystate.stale(status, now) or awake - self.asked < lifetime.RETRY_S
+        ):
+            return
+        self.asked = awake
+        if refused := lifetime.start_watcher():
+            log_line(f"START REFUSED: {refused}", now)
 
     # ---- drawing ----
     def refresh(self) -> None:
         self.switch_on = read_enabled(CONTROL_PATH, self.switch_on)
         now = dt.datetime.now()
         status, read_error = read_status_why()
+        self.game_on = bool(status and status.get("game"))
+        self.ensure_watcher(status, now, awake_s())
         new = traystate.view(status, self.switch_on, now)
         why = ""
         if new.kind == traystate.PROBLEM:
             why = traystate.problem_reason(status, now, read_error)
         before, outage, awake = self.told, self.outage, awake_s()
         self.told, self.outage = traystate.settle(before, new, outage, awake)
-        if outage is None and self.outage is not None and before is not None:
+        known = before is not None and before.kind != traystate.STARTING
+        if outage is None and self.outage is not None and known:
             log_line(f"UNANSWERED: {why}", now)
         for title, text in traystate.notices(before, self.told):
             self.notify(title, text, NIIF_WARNING, why)
         if outage is not None and self.outage is None:
             log_line(f"RECOVERED: {new.tip} [{outage.describe(awake)}]", now)
-        self.current = new
-        self.nid.hIcon = self.user32.LoadIconW(None, ctypes.c_void_p(ICONS[new.kind]))
-        self.nid.szTip = new.tip[:127]
+        self.current = view = traystate.shown(self.told, new)
+        self.nid.hIcon = self.user32.LoadIconW(None, ctypes.c_void_p(ICONS[view.kind]))
+        self.nid.szTip = view.tip[:127]
         self.nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
         self.shell32.Shell_NotifyIconW(
             NIM_MODIFY if self.added else NIM_ADD, ctypes.byref(self.nid)
@@ -271,7 +299,7 @@ class Tray:
         u.AppendMenuW(h, MF_SEPARATOR, 0, None)
         u.AppendMenuW(h, MF_STRING, CMD_TOGGLE, traystate.toggle_label(self.switch_on))
         u.AppendMenuW(h, MF_STRING, CMD_LOG, "Open log")
-        u.AppendMenuW(h, MF_STRING, CMD_QUIT, "Quit tray (pathswitch keeps running)")
+        u.AppendMenuW(h, MF_STRING, CMD_QUIT, traystate.quit_label(self.game_on))
         pt = w.POINT()
         u.GetCursorPos(ctypes.byref(pt))
         u.SetForegroundWindow(self.hwnd)
@@ -300,6 +328,8 @@ class Tray:
             with contextlib.suppress(OSError):
                 os.startfile(LOG_PATH)  # noqa: S606 - opens the log in the owner's editor
         elif cmd == CMD_QUIT:
+            write_switch(self.switch_on, quitting=True)
+            log_line("QUIT by the owner", dt.datetime.now())
             self.user32.DestroyWindow(self.hwnd)
 
     def _wndproc(self, hwnd: int, msg: int, wparam: int, lparam: int) -> int:
@@ -334,6 +364,7 @@ def main() -> int:
     kernel32.CreateMutexW(None, False, "Local\\pathswitch-tray")
     if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
         return 0  # one icon per session
+    lifetime.hold_open()
     Tray().loop()
     return 0
 

@@ -126,7 +126,7 @@ enabled = false
 # The Windows scheduled tasks this project owns, by their scheduler names. Devkit's fix
 # pass judges them beside its own jobs and files a failure here. Both are registered by
 # `scripts/deploy.py`: `pathswitch` (its `TASK_NAME`, the watcher) and `pathswitch-tray`
-# (its `TRAY_TASK`, the tray icon). Rename one, rename both: `tests/test_deploy.py`
+# (its `TRAY_TASK`, the tray icon). Neither has a trigger. Rename one, rename both: `tests/test_deploy.py`
 # fails a task deploy registers that this list does not claim.
 [schedule]
 tasks = ["pathswitch", "pathswitch-tray"]

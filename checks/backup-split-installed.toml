@@ -14,6 +14,10 @@ symptom = "On 2026-12-19 the installed watcher predated the game/other split of 
 asked = "2026-12-13"
 on = "DESKTOP-ML5F3PJ"
 
+owner_switch = [
+  '"{python}" "{checkout}\checks\tray_check.py" wanted',
+]
+
 run = [
   '"{python}" "{checkout}\checks\usage_check.py" report C:\ProgramData\pathswitch\usage.json',
 ]

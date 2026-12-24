@@ -7,6 +7,10 @@ symptom = "Battle.net login failed with ERROR_TIMED_OUT: Windows routed IPv6 ove
 asked = "2026-12-13"
 on = "DESKTOP-ML5F3PJ"
 
+owner_switch = [
+  '"{python}" "{checkout}\checks\tray_check.py" switch',
+]
+
 run = [
   '"{python}" "{checkout}\checks\ipv6_check.py" report',
 ]

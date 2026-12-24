@@ -11,6 +11,10 @@ symptom = "The phone hotspot was on and in range, but the PC's Wi-Fi had stayed 
 asked = "2026-12-14"
 on = "DESKTOP-ML5F3PJ"
 
+owner_switch = [
+  '"{python}" "{checkout}\checks\tray_check.py" switch',
+]
+
 run = [
   '"{python}" "{checkout}\checks\hotspot_check.py" report',
 ]
