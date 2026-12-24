@@ -25,7 +25,8 @@ tray that logs is 0 behind; with no log at all, NO_LOG.
 
 ``alarms`` prints, from tray.log, problems_logged (times the watcher stopped answering),
 false_alarms (notices for one over within BLIP_S) and missed_alarms (no notice for one
-that lasted over LASTING_S); see ``alarms``.
+that lasted over LASTING_S); see ``alarms``. They count from when this PC last installed
+pathswitch, which devkit's acceptance run hands over as DEVKIT_ACCEPTANCE_SINCE.
 
 The test switches pathswitch off for a few seconds and back on. It never runs while a
 game is running (turning off would pull its routes and drop it) or while the owner has
@@ -122,9 +123,20 @@ def tray_log_behind_s(started_lines: str, logged: float | None) -> float:
     return round(max(0.0, max(starts) - logged), 1)
 
 
-def alarm_lines(log: str) -> list[tuple[dt.datetime, str]]:
+def installed_since(raw: str) -> dt.datetime | None:
+    """DEVKIT_ACCEPTANCE_SINCE as the naive local time tray.log stamps; None when it is
+    unset or unreadable, which counts the whole log."""
+    try:
+        when = dt.datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return when.astimezone().replace(tzinfo=None) if when.tzinfo else when
+
+
+def alarm_lines(log: str, since: dt.datetime | None = None) -> list[tuple[dt.datetime, str]]:
     """tray.log's stamped lines, from the first start of a tray that waits before it
-    notifies; all of them when none ever started."""
+    notifies and, given ``since``, from then: an alarm the installed fix ended must not
+    keep the check red. All of them when no such tray ever started."""
     out = []
     for line in log.splitlines():
         try:
@@ -134,11 +146,11 @@ def alarm_lines(log: str) -> list[tuple[dt.datetime, str]]:
         out.append((stamp, line[STAMP_LEN:].strip()))
     for i, (_, text) in enumerate(out):
         if text.startswith("TRAY START") and "notices after" in text:
-            return out[i:]
+            return [line for line in out[i:] if since is None or line[0] >= since]
     return out
 
 
-def alarms(log: str, now: dt.datetime) -> dict[str, int]:
+def alarms(log: str, now: dt.datetime, since: dt.datetime | None = None) -> dict[str, int]:
     """What the owner was told of each time the watcher stopped answering. A problem runs
     from its first line (UNANSWERED, or the notice in a log without those) to RECOVERED, or
     to ``now`` for one still going; one cut short by the tray restarting has no known
@@ -146,7 +158,7 @@ def alarms(log: str, now: dt.datetime) -> dict[str, int]:
     count = {"problems_logged": 0, "false_alarms": 0, "missed_alarms": 0}
     began: dt.datetime | None = None
     told = False
-    for stamp, text in alarm_lines(log):
+    for stamp, text in alarm_lines(log, since):
         notice = text.startswith("NOTICE pathswitch is not responding")
         if notice or text.startswith("UNANSWERED"):
             if began is None:
@@ -325,7 +337,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("alarms")
     args = ap.parse_args(argv)
     if args.cmd == "alarms":
-        for name, count in alarms(_read(TRAY_LOG) or "", dt.datetime.now()).items():
+        since = installed_since(os.environ.get("DEVKIT_ACCEPTANCE_SINCE", ""))
+        for name, count in alarms(_read(TRAY_LOG) or "", dt.datetime.now(), since).items():
             print(f"{name} = {count}")
         return 0
     if args.cmd == "logged":
