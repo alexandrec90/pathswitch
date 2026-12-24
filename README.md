@@ -3,7 +3,9 @@
 Game connection failover: WireGuard relay, best-path selection across any networks
 
 A game's server traffic (and nothing else) rides a WireGuard tunnel to a small relay VM.
-The watcher (`scripts/watcher.py`, a hidden SYSTEM task) discovers every network the PC
+Opening pathswitch from the Start menu, or having it on in Windows' Startup apps, starts all
+of it, and "Quit pathswitch" in its tray menu ends all of it (`pathswitch/lifetime.py`).
+The watcher (`scripts/watcher.py`, a hidden SYSTEM task the tray starts) discovers every network the PC
 is on: home Ethernet, a phone hotspot, hotel Wi-Fi, USB tethering, in any combination.
 It probes the relay over each one with UDP and moves the tunnel to another network when
 the current one fails or another is clearly better. WireGuard roams, so the game stays

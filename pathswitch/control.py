@@ -5,7 +5,8 @@ turned pathswitch off. deploy.py creates it and lets local users write it, and n
 else there, so the tray runs with no elevation. While off, the watcher removes every route
 it added and adds none; a game started while off stays on the direct path even after it
 is turned back on, because rerouting a connected game would drop it. The setting survives
-a reboot. Stdlib only.
+a reboot. ``"quit": true`` beside it says the owner closed pathswitch from the tray, so the
+watcher ends too (pathswitch/lifetime.py); the next tray clears it. Stdlib only.
 """
 
 from __future__ import annotations
@@ -42,5 +43,14 @@ def read_enabled(path: Path, last: bool) -> bool:
     return last if parsed is None else parsed
 
 
-def control_text(enabled: bool) -> str:
-    return json.dumps({"enabled": enabled})
+def quit_asked(path: Path) -> bool:
+    """Whether the owner quit pathswitch and has not opened it since."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get("quit") is True
+
+
+def control_text(enabled: bool, quitting: bool = False) -> str:
+    return json.dumps({"enabled": enabled, "quit": True} if quitting else {"enabled": enabled})

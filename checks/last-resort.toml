@@ -10,6 +10,10 @@ symptom = "On 2026-12-16 the PC's Wi-Fi sat on the neighbor's BELL510 and pathsw
 asked = "2026-12-16"
 on = "DESKTOP-ML5F3PJ"
 
+owner_switch = [
+  '"{python}" "{checkout}\checks\tray_check.py" switch',
+]
+
 run = [
   '"{python}" "{checkout}\checks\last_resort_check.py" report',
 ]

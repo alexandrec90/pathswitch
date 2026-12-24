@@ -34,6 +34,7 @@ def test_task_xml_is_well_formed_and_hidden_system():
 
     assert get("UserId") == "S-1-5-18"
     assert get("Hidden") == "true"
+    assert not doc.getElementsByTagName("Triggers")[0].childNodes  # only the tray starts it
     assert get("ExecutionTimeLimit") == "PT0S"
     assert get("MultipleInstancesPolicy") == "IgnoreNew"
     assert get("Command") == r"C:\Py\python.exe"
@@ -263,7 +264,21 @@ def test_register_task_creates_then_runs(monkeypatch, tmp_path):
     run = FakeRun()
     monkeypatch.setattr(deploy, "_run", run)
     deploy.register_task(tmp_path / "watcher.py")
-    assert [c[1] for c in run.calls] == ["/Create", "/Run"]
+    assert [c[1] for c in run.calls if c[0] == "schtasks"] == ["/Create", "/Run"]
+    assert run.calls[1] == deploy.access_cmd()
+
+
+def test_access_cmd_lets_signed_in_users_run_the_task_and_no_more():
+    """The watcher runs as SYSTEM: a user who could change its task would be SYSTEM."""
+    script = deploy.access_cmd()[-1]
+    assert "GetFolder('\\').GetTask('pathswitch').SetSecurityDescriptor(" in script
+    assert "'D:(A;;FA;;;BA)(A;;FA;;;SY)(A;;GRGX;;;IU)'" in script
+
+
+def test_register_task_raises_when_the_tray_may_not_start_it(monkeypatch, tmp_path):
+    monkeypatch.setattr(deploy, "_run", FakeRun(fail=deploy.access_cmd()[-1]))
+    with pytest.raises(RuntimeError, match="letting the tray start pathswitch failed"):
+        deploy.register_task(tmp_path / "watcher.py")
 
 
 @pytest.mark.parametrize("step", ["/Create", "/Run"])
@@ -285,6 +300,7 @@ def target(tmp_path, monkeypatch):
     monkeypatch.setattr(deploy, "DEFAULT_PATH", tmp_path / "data" / "config.json")
     monkeypatch.setattr(deploy, "CONTROL_PATH", tmp_path / "data" / "control.json")
     monkeypatch.setattr(deploy, "ARTIFACT", tmp_path / "logs" / "deploy.json")
+    monkeypatch.setattr(deploy, "OLD_SHORTCUT", tmp_path / "pathswitch tray.lnk")
     run = FakeRun()
     monkeypatch.setattr(deploy, "_run", run)
     return run
@@ -314,7 +330,8 @@ def test_install_writes_config_copies_and_registers(target, monkeypatch):
     assert "task pathswitch-tray registered (no trigger)" in report["steps"]
     added = [c for c in target.calls if c[:2] == ["reg", "add"]]
     assert [c[2] for c in added[1:]] == [startupapp.APPROVED_KEY, startupapp.RUN_KEY]
-    named = deploy.INSTALL_DIR / "pathswitch tray.exe"  # the label Startup apps shows
+    assert deploy.tunnel_on_demand_cmd("pathswitch") in target.calls
+    named = deploy.INSTALL_DIR / "pathswitch.exe"  # the label Startup apps shows
     assert added[-1][added[-1].index("/d") + 1] == f'"{named}"'
     assert any(f"/out:{named}" in c for c in target.calls)
     assert report["steps"][-1] == "tray restarted on the new build"
@@ -351,10 +368,29 @@ def test_install_raises_when_the_shortcut_cannot_be_written(target, monkeypatch)
         )
 
 
-def test_shortcut_cmd_quotes_the_script():
-    script = deploy.shortcut_cmd(r"C:\Py\pythonw.exe", r"C:\Program Files\x\tray.py")[-1]
-    assert r"""$s.Arguments = '"C:\Program Files\x\tray.py"'""" in script
-    assert r"$s.TargetPath = 'C:\Py\pythonw.exe'" in script
+def test_shortcut_cmd_targets_the_launcher():
+    script = deploy.shortcut_cmd(deploy.Path(r"C:\Program Files\x\pathswitch.exe"))[-1]
+    assert r"$s.TargetPath = 'C:\Program Files\x\pathswitch.exe'" in script
+
+
+def test_install_removes_what_the_old_name_left(target, monkeypatch):
+    monkeypatch.setattr(deploy, "is_admin", lambda: True)
+    old = [deploy.OLD_SHORTCUT, deploy.INSTALL_DIR / "pathswitch tray.exe"]
+    for path in old:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"")
+    deploy.install(ns(relay="5.6.7.8", peer="K", game=["Game.exe=198.51.100.0/24"]), {"steps": []})
+    assert not any(path.exists() for path in old)
+
+
+def test_tunnel_on_demand_cmd_stops_it_starting_with_windows():
+    assert deploy.tunnel_on_demand_cmd("t") == [
+        "sc",
+        "config",
+        "WireGuardTunnel$t",
+        "start=",
+        "demand",
+    ]
 
 
 def test_restart_tray_ends_the_logon_instance_stops_strays_then_runs(monkeypatch):

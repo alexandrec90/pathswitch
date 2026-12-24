@@ -1,0 +1,24 @@
+# The owner's entry in Startup apps, a start by hand and the tray's Quit all act on the whole of
+# pathswitch: the tray, the watcher and the tunnel run together or not at all.
+#
+# `apart` is how many of the three are not doing what the tray does, read again for up to 45 s:
+# starting and stopping each take some seconds. A watcher holding a game's connection after the
+# tray crashed is not counted (pathswitch/lifetime.py).
+
+request = "\"pathswitch tray: this is only the icon and its menu.\" - there wouldn't be much point to only controlling whether the icon shows up. Can you please have it control the entire process? If I run it manually, that should also start both. Quitting from tray should similarly end both."
+symptom = "On 2026-12-24 the Startup apps entry and the tray's Quit governed only the icon: the watcher started at every boot and again within a minute of being stopped, and the tunnel's service ran all the time."
+asked = "2026-12-24"
+on = "DESKTOP-ML5F3PJ"
+
+run = [
+  '"{python}" "{checkout}\checks\tray_check.py" together',
+]
+
+[measure.startup_listed]
+min = 1
+
+[measure.own_starts]
+max = 0
+
+[measure.apart]
+max = 0

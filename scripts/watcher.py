@@ -1,6 +1,7 @@
 """Path watcher: routes configured games into the WireGuard tunnel and picks its network.
 
-Runs as SYSTEM from a scheduled task, under the machine's Python with no virtualenv, so it
+Runs as SYSTEM from a scheduled task that the tray starts, for as long as the tray is open
+(pathswitch.lifetime), under the machine's Python with no virtualenv, so it
 imports only the standard library and this package. Deployed by scripts/deploy.py.
 
 Every five seconds it lists the networks this PC is on (any adapter with a default
@@ -44,8 +45,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from pathswitch import hotspot, launchmode, processes, usage, winnet
+from pathswitch import hotspot, launchmode, lifetime, processes, usage, winnet
 from pathswitch.config import DEFAULT_PATH, STATE_DIR, Config, load_config
+from pathswitch.control import quit_asked
 from pathswitch.coverage import Coverage
 from pathswitch.gamewatch import GameTracker
 from pathswitch.guard import Guard, now_iso, save_json
@@ -442,7 +444,7 @@ class Watcher:
             self.cover.update(self.run(["netstat", "-ano", "-p", "TCP"], change=False), pids)
 
     def main(self) -> None:
-        self.refresh_interfaces()
+        bring_up(self)
         self.tunnel_prober = Prober(
             self.cfg.tunnel_ip,
             self.cfg.tunnel_peer_ip,
@@ -456,9 +458,9 @@ class Watcher:
             f"start (dry={self.dry}, relay={self.cfg.relay}, "
             f"games={', '.join(self.cfg.game_images)})"
         )
-        due = Deadlines()
+        due, follower = Deadlines(), lifetime.Follower()
         try:
-            while True:
+            while not ended(self, follower, time.monotonic()):
                 self.tick(time.monotonic(), due)
                 time.sleep(0.25)
         finally:
@@ -468,6 +470,40 @@ class Watcher:
             if self.game_on:
                 self.set_game(False, time.monotonic())
             self.log("stop")
+        give_back(self)
+
+
+# ---- its lifetime, which is the tray's (pathswitch.lifetime) ----
+def bring_up(w: Watcher) -> None:
+    """Start the tunnel's service, which ``give_back`` stopped the last time, and read the
+    networks with it there."""
+    if not w.dry:  # it fails when the service runs already, as after a crash
+        w.run(lifetime.service_cmd(w.cfg.tunnel, True), change=False)
+    w.refresh_interfaces()
+    if w.cfg.tunnel not in w.ifaces:
+        w.log(f"tunnel {w.cfg.tunnel} did not start: games stay on the direct path")
+
+
+def ended(w: Watcher, follower: lifetime.Follower, now: float) -> bool:
+    """Whether the tray is gone for good, logged. A dry run follows no tray."""
+    if w.dry:
+        return False
+    is_open = lifetime.tray_open()
+    asked = not is_open and quit_asked(w.guard.control_path)
+    if why := follower.ending(now, is_open, asked, w.game_on):
+        w.log(f"ENDING: {why}")
+    return why is not None
+
+
+def give_back(w: Watcher) -> None:
+    """Leave nothing of pathswitch in effect: IPv6 bound again, as with the off switch, the
+    tunnel's service stopped, and no status for a tray to take for a running watcher."""
+    if w.dry:
+        return
+    w.guard.enabled = False
+    w.refresh_interfaces()
+    w.run(lifetime.service_cmd(w.cfg.tunnel, False))
+    w.status_path.unlink(missing_ok=True)
 
 
 def sent_on_backups(w: Watcher, paths: list[winnet.NetPath]) -> usage.Routing:
@@ -517,7 +553,8 @@ def startup(w: Watcher, now: float) -> None:
         )
         return
     cleanup_leftovers(w)
-    if pids and w.cfg.launch == launchmode.RELAY and w.guard.read_switch() and tunnel_answers(w):
+    wanted = w.guard.read_switch() and (w.dry or lifetime.tray_open())
+    if pids and w.cfg.launch == launchmode.RELAY and wanted and tunnel_answers(w):
         take_over(w, pids)
         return
     w.games.update(pids)

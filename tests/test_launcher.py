@@ -17,7 +17,7 @@ def test_verbatim_doubles_quotes_and_leaves_backslashes():
 
 def test_source_names_the_program_and_quotes_the_script():
     text = launcher.source(PYTHONW, SCRIPT)
-    assert 'AssemblyTitle("pathswitch tray")' in text
+    assert 'AssemblyTitle("pathswitch")' in text
     assert r'@"C:\Py\pythonw.exe"' in text
     assert r'@"""C:\Program Files\pathswitch\scripts\tray.py"""' in text
 
@@ -45,7 +45,7 @@ def test_build_raises_with_what_the_compiler_said(tmp_path):
         code = int(argv[0] == str(launcher.CSC))
         return subprocess.CompletedProcess(argv, code, "error CS1002: ; expected", "")
 
-    with pytest.raises(RuntimeError, match=r"pathswitch tray\.exe failed: error CS1002"):
+    with pytest.raises(RuntimeError, match=r"pathswitch\.exe failed: error CS1002"):
         launcher.build(PYTHONW, SCRIPT, tmp_path / launcher.EXE_NAME, run)
 
 

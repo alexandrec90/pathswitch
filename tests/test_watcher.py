@@ -6,8 +6,9 @@ import types
 import pytest
 from scriptload import load_script
 
-from pathswitch import launchmode, usage, winnet
+from pathswitch import launchmode, lifetime, usage, winnet
 from pathswitch.config import parse_config
+from pathswitch.control import control_text
 from pathswitch.guard import Guard, load_ledger, now_iso, save_json
 from pathswitch.ipv6switch import binding_cmd
 
@@ -893,3 +894,56 @@ def test_startup_without_a_game_removes_what_a_crashed_run_left(restart):
 def test_cleanup_leftovers_in_dry_run_touches_nothing(restart):
     watcher.cleanup_leftovers(restart)
     assert restart.calls == []
+
+
+# ---- its lifetime is the tray's ----
+
+
+def test_ended_follows_the_tray_and_logs_why(w, monkeypatch):
+    follower, said = lifetime.Follower(), []
+    monkeypatch.setattr(w, "log", said.append)
+    assert watcher.ended(w, follower, 0.0) is False  # a dry run follows no tray
+    w.dry = False
+    monkeypatch.setattr(watcher.lifetime, "tray_open", lambda: True)
+    w.guard.control_path.write_text(control_text(True, quitting=True), encoding="utf-8")
+    assert watcher.ended(w, follower, 1.0) is False
+    monkeypatch.setattr(watcher.lifetime, "tray_open", lambda: False)
+    assert watcher.ended(w, follower, 2.0) is True
+    assert said == ["ENDING: the owner quit pathswitch"]
+
+
+def test_bring_up_starts_the_tunnel_before_reading_the_networks(w, monkeypatch):
+    said = []
+    monkeypatch.setattr(w, "log", said.append)
+    monkeypatch.setattr(w, "refresh_interfaces", lambda: w.calls.append("refresh"))
+    watcher.bring_up(w)
+    assert w.calls == ["refresh"]  # a dry run starts nothing
+    assert said == ["tunnel pathswitch did not start: games stay on the direct path"]
+    w.dry, w.ifaces = False, {"pathswitch": (52, True)}
+    w.calls.clear()
+    watcher.bring_up(w)
+    assert w.calls == [lifetime.service_cmd("pathswitch", True), "refresh"]
+    assert len(said) == 1
+
+
+def test_give_back_leaves_nothing_in_effect(w, monkeypatch):
+    w.status_path.write_text("{}", encoding="utf-8")
+    refreshed = []
+    monkeypatch.setattr(w, "refresh_interfaces", lambda: refreshed.append(w.guard.enabled))
+    watcher.give_back(w)
+    assert w.status_path.exists() and w.calls == []  # a dry run
+    w.dry = False
+    watcher.give_back(w)
+    assert refreshed == [False]  # as when switched off: IPv6 is bound again
+    assert w.calls == [lifetime.service_cmd("pathswitch", False)]
+    assert not w.status_path.exists()
+
+
+def test_startup_takes_no_game_over_with_the_tray_closed(restart, monkeypatch):
+    """A deploy starts a watcher whether or not the owner has pathswitch open."""
+    w = restart
+    w.pids, w.dry = {42}, False
+    monkeypatch.setattr(watcher.lifetime, "tray_open", lambda: False)
+    monkeypatch.setattr(watcher, "tunnel_answers", lambda _w: True)
+    watcher.startup(w, 100.0)
+    assert w.game_on is False
