@@ -8,6 +8,8 @@ import xml.dom.minidom
 import pytest
 from scriptload import ROOT, load_script
 
+from pathswitch import startupapp
+
 deploy = load_script("deploy", "scripts/deploy.py")
 
 BASE = {"relay": "1.2.3.4", "peer_public_key": "OLD", "games": {"Game.exe": ["198.51.100.0/24"]}}
@@ -138,7 +140,8 @@ def test_source_hash_changes_with_the_install_steps(tmp_path):
 # ---- tray task / off switch ----
 
 
-def test_tray_task_runs_at_logon_unelevated_for_users():
+def test_tray_task_has_no_trigger_and_runs_unelevated_for_users():
+    """A logon trigger would start the tray whatever Startup apps says (2026-12-24)."""
     text = deploy.tray_task_xml(
         r"C:\Py\pythonw.exe", r"C:\Program Files\pathswitch\scripts\tray.py"
     )
@@ -148,7 +151,7 @@ def test_tray_task_runs_at_logon_unelevated_for_users():
     def get(tag):
         return doc.getElementsByTagName(tag)[0].firstChild.data
 
-    assert doc.getElementsByTagName("LogonTrigger")
+    assert not doc.getElementsByTagName("Triggers")[0].childNodes
     assert get("GroupId") == "S-1-5-32-545"
     assert get("RunLevel") == "LeastPrivilege"
     assert get("Command") == r"C:\Py\pythonw.exe"
@@ -308,9 +311,50 @@ def test_install_writes_config_copies_and_registers(target, monkeypatch):
     assert [c[2] for c in schtasks[3:]] == ["pathswitch-tray"] * 3
     assert json.loads(deploy.CONTROL_PATH.read_text("utf-8")) == {"enabled": True}
     assert "task pathswitch registered and started" in report["steps"]
-    assert "task pathswitch-tray registered (starts at each logon)" in report["steps"]
+    assert "task pathswitch-tray registered (no trigger)" in report["steps"]
+    added = [c for c in target.calls if c[:2] == ["reg", "add"]]
+    assert [c[2] for c in added[1:]] == [startupapp.APPROVED_KEY, startupapp.RUN_KEY]
+    named = deploy.INSTALL_DIR / "pathswitch tray.exe"  # the label Startup apps shows
+    assert added[-1][added[-1].index("/d") + 1] == f'"{named}"'
+    assert any(f"/out:{named}" in c for c in target.calls)
     assert report["steps"][-1] == "tray restarted on the new build"
     assert deploy.simultaneous_connections_cmd() in target.calls
+
+
+@pytest.mark.parametrize(("pids", "restarted"), [("", False), ("4321\n", True)])
+def test_install_leaves_a_tray_that_is_off_closed(target, monkeypatch, pids, restarted):
+    """Off in Startup apps: no deploy brings the tray back, but one opened by hand is
+    replaced by the new build."""
+    monkeypatch.setattr(deploy, "is_admin", lambda: True)
+    monkeypatch.setattr(deploy.startupapp, "is_off", lambda _run: True)
+
+    def run(argv):
+        done = target(argv)
+        if argv == deploy.find_processes_cmd(deploy.TRAY_PATTERN):
+            done.stdout = pids
+        return done
+
+    monkeypatch.setattr(deploy, "_run", run)
+    report: dict = {"steps": []}
+    deploy.install(ns(relay="5.6.7.8", peer="K", game=["Game.exe=198.51.100.0/24"]), report)
+    assert (["schtasks", "/Run", "/TN", "pathswitch-tray"] in target.calls) is restarted
+    assert ("tray restarted on the new build" in report["steps"]) is restarted
+
+
+def test_install_raises_when_the_shortcut_cannot_be_written(target, monkeypatch):
+    monkeypatch.setattr(deploy, "is_admin", lambda: True)
+    monkeypatch.setattr(deploy, "shortcut_cmd", lambda *_a: ["shortcut"])
+    monkeypatch.setattr(deploy, "_run", FakeRun(fail="shortcut"))
+    with pytest.raises(RuntimeError, match="Start menu shortcut failed"):
+        deploy.install(
+            ns(relay="5.6.7.8", peer="K", game=["Game.exe=198.51.100.0/24"]), {"steps": []}
+        )
+
+
+def test_shortcut_cmd_quotes_the_script():
+    script = deploy.shortcut_cmd(r"C:\Py\pythonw.exe", r"C:\Program Files\x\tray.py")[-1]
+    assert r"""$s.Arguments = '"C:\Program Files\x\tray.py"'""" in script
+    assert r"$s.TargetPath = 'C:\Py\pythonw.exe'" in script
 
 
 def test_restart_tray_ends_the_logon_instance_stops_strays_then_runs(monkeypatch):

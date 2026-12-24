@@ -363,6 +363,31 @@ def test_main_never_toggles_during_a_game(tmp_path, monkeypatch, capsys):
     assert float(out["test_age_h"]) > 48  # no test kept yet: failing values, not a pass
 
 
+@pytest.mark.parametrize(
+    ("off", "lines", "on"),
+    [(True, "", 0), (True, TRAY, 1), (False, "", 1), (False, TRAY, 1)],
+)
+def test_wanted_is_off_only_for_a_closed_tray_the_owner_switched_off(
+    monkeypatch, capsys, off, lines, on
+):
+    monkeypatch.setattr(tray_check.startupapp, "is_off", lambda _run: off)
+    monkeypatch.setattr(tray_check, "command_lines", lambda: lines)
+    assert tray_check.main(["wanted"]) == 0
+    assert capsys.readouterr().out == f"on = {on}\n"
+
+
+def test_autostart_prints_the_entry_and_the_tasks_triggers(monkeypatch, capsys):
+    monkeypatch.setattr(tray_check.startupapp, "is_listed", lambda _run: True)
+    monkeypatch.setattr(tray_check, "_output", lambda *_a: "<Triggers><LogonTrigger /></Triggers>")
+    assert tray_check.main(["autostart"]) == 0
+    assert capsys.readouterr().out == "startup_listed = 1\nlogon_triggers = 1\n"
+
+
+def test_triggers_counts_triggers_and_not_their_container():
+    assert tray_check.triggers("<Triggers />") == 0
+    assert tray_check.triggers("<Triggers><LogonTrigger>x</LogonTrigger><TimeTrigger/>") == 2
+
+
 def test_main_switch_and_running(tmp_path, monkeypatch, capsys):
     assert run_main(tmp_path, monkeypatch, capsys, {}, "switch") == {"on": "1"}
     assert run_main(tmp_path, monkeypatch, capsys, {}, "running") == {"tray_running": "1"}

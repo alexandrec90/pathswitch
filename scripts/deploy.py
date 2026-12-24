@@ -4,8 +4,11 @@ Copies the pathswitch package and scripts/watcher.py to C:\\Program Files\\paths
 writes C:\\ProgramData\\pathswitch\\config.json from the flags given (the relay address,
 key and game list stay out of the repository), and registers the hidden SYSTEM task
 ``pathswitch``, replacing whatever version ran before. A routed game in progress is
-adopted by the new watcher, not broken. Also installs the tray icon (scripts/tray.py) as
-the ``pathswitch-tray`` logon task, restarted on the new build, and creates the off switch it writes
+adopted by the new watcher, not broken. Also installs the tray icon (scripts/tray.py): an
+entry in Windows' Startup apps, off until the owner switches it on (pathswitch/startupapp.py),
+a Start menu shortcut, and the ``pathswitch-tray`` task, which has no trigger and is how this
+script starts a tray on the owner's desktop. A running tray is restarted on the new build; one
+that is switched off and not running stays so. Creates the off switch the tray writes
 (C:\\ProgramData\\pathswitch\\control.json, modifiable by Users) without ever overwriting
 the owner's setting. Sets the Windows policy that keeps Wi-Fi connected beside Ethernet,
 so the phone hotspot stays available as a backup (the watcher rejoins it, ``--hotspot``).
@@ -33,6 +36,7 @@ from xml.sax.saxutils import escape
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from pathswitch import launcher, startupapp
 from pathswitch.config import DEFAULT_PATH, parse_config
 from pathswitch.control import CONTROL_PATH, control_text
 
@@ -40,6 +44,8 @@ ROOT = Path(__file__).resolve().parent.parent
 INSTALL_DIR = Path(r"C:\Program Files\pathswitch")
 TASK_NAME = "pathswitch"
 TRAY_TASK = "pathswitch-tray"
+TRAY_PATTERN = "*pathswitch*tray.py*"
+SHORTCUT = Path(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\pathswitch tray.lnk")
 ARTIFACT = ROOT / "logs" / "deploy.json"
 # "Minimize the number of simultaneous connections" (WcmSvc): 0 lets Wi-Fi stay up beside
 # Ethernet. Under Windows' default, Wi-Fi that dropped was not rejoined while Ethernet was
@@ -84,15 +90,14 @@ def task_xml(python_exe: str, script: str) -> str:
 
 
 def tray_task_xml(pythonw_exe: str, script: str) -> str:
-    """The tray at every user's logon, in their own session, unelevated (any member of
-    Users), so it can show an icon and write only what that user may write."""
+    """The tray in the signed-in user's own session, unelevated (any member of Users), so it
+    can show an icon and write only what that user may write. No trigger: a logon one would
+    start it whatever Startup apps says, and that list never shows a task."""
     args = escape(f'"{script}"')
     return f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><Description>pathswitch tray icon (off switch, status)</Description></RegistrationInfo>
-  <Triggers>
-    <LogonTrigger><Enabled>true</Enabled></LogonTrigger>
-  </Triggers>
+  <Triggers />
   <Principals>
     <Principal id="Author"><GroupId>S-1-5-32-545</GroupId><RunLevel>LeastPrivilege</RunLevel></Principal>
   </Principals>
@@ -297,36 +302,64 @@ def install(args: argparse.Namespace, report: dict) -> None:
     ensure_switch(report)
     register_task(script)
     report["steps"].append(f"task {TASK_NAME} registered and started")
-    register(TRAY_TASK, tray_task_xml(windowless(real_python()), str(tray)))
-    report["steps"].append(f"task {TRAY_TASK} registered (starts at each logon)")
+    pythonw = windowless(real_python())
+    register(TRAY_TASK, tray_task_xml(pythonw, str(tray)))
+    report["steps"].append(f"task {TRAY_TASK} registered (no trigger)")
+    launcher.build(pythonw, str(tray), INSTALL_DIR / launcher.EXE_NAME, _run)
+    startupapp.ensure(f'"{INSTALL_DIR / launcher.EXE_NAME}"', _run)
+    r = _run(shortcut_cmd(pythonw, str(tray)))
+    if r.returncode != 0:
+        raise RuntimeError(f"Start menu shortcut failed: {r.stdout}{r.stderr}")
+    off = startupapp.is_off(_run)
+    report["steps"].append(f"tray in Startup apps ({'off' if off else 'on'}) and the Start menu")
+    if off and not _run(find_processes_cmd(TRAY_PATTERN)).stdout.strip():
+        report["steps"].append("tray left closed: the owner has it off in Startup apps")
+        return
     restart_tray()
     report["steps"].append("tray restarted on the new build")
+
+
+def shortcut_cmd(pythonw_exe: str, script: str) -> list[str]:
+    """powershell argv writing the Start menu shortcut, so a tray that is off at sign-in, and
+    with it the off switch, is one click away."""
+    return [
+        "powershell",
+        "-NoProfile",
+        "-Command",
+        f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{SHORTCUT}'); "
+        f"$s.TargetPath = '{pythonw_exe}'; $s.Arguments = '\"{script}\"'; $s.Save()",
+    ]
 
 
 def restart_tray() -> None:
     """Replace a running tray with one on the build just copied; raise on failure.
 
     Python never reloads a module, so a tray left running keeps the old build's code until
-    the owner logs off: #39's data notice sat dead that way on 2026-12-19. The logon
-    instance still counts as the task running, and IgnoreNew would turn a bare /Run into
+    the owner logs off: #39's data notice sat dead that way on 2026-12-19. One started by
+    the task still counts as the task running, and IgnoreNew would turn a bare /Run into
     nothing, so end it first."""
     _run(["schtasks", "/End", "/TN", TRAY_TASK])
-    _run(stop_processes_cmd("*pathswitch*tray.py*"))
+    _run(stop_processes_cmd(TRAY_PATTERN))
     r = _run(["schtasks", "/Run", "/TN", TRAY_TASK])
     if r.returncode != 0:
         raise RuntimeError(f"schtasks /Run {TRAY_TASK} failed: {r.stdout}{r.stderr}")
 
 
-def stop_processes_cmd(pattern: str) -> list[str]:
-    """powershell argv stopping every process whose command line is ``-like`` pattern."""
+def find_processes_cmd(pattern: str, then: str = "$_.ProcessId") -> list[str]:
+    """powershell argv doing ``then`` (printing the pid) for every process whose command line
+    is ``-like`` pattern."""
     return [
         "powershell",
         "-NoProfile",
         "-Command",
         "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and "
-        f"$_.CommandLine -like '{pattern}' }} | "
-        "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }",
+        f"$_.CommandLine -like '{pattern}' }} | ForEach-Object {{ {then} }}",
     ]
+
+
+def stop_processes_cmd(pattern: str) -> list[str]:
+    """powershell argv stopping every process whose command line is ``-like`` pattern."""
+    return find_processes_cmd(pattern, "Stop-Process -Id $_.ProcessId -Force")
 
 
 def ensure_switch(report: dict) -> None:

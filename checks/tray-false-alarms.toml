@@ -20,6 +20,11 @@ asked = "2026-12-22"
 on = "DESKTOP-ML5F3PJ"
 case = "problems_logged"
 
+# While the owner keeps the tray off in Windows' Startup apps, there is none to judge.
+owner_switch = [
+  '"{python}" "{checkout}\checks\tray_check.py" wanted',
+]
+
 run = [
   '"{python}" "{checkout}\checks\tray_check.py" alarms',
 ]

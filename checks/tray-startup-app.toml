@@ -1,0 +1,24 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`):
+# written from the owner's request, run by a checker that never saw the fix, and measured
+# again on every health run once it passes.
+#
+# Windows' Startup apps list shows `Run` registry values and Startup folders, never a
+# scheduled task, so a tray started by a logon task could not be switched off there. Whether
+# the entry is on or off is the owner's to change, so it is not measured.
+
+request = "This pc is pretty low on memory. Can custom background tasks be off by default? Like TVshell, pathswitch, d2runtracker, pointer link. Can they have entries in the windows \"startup apps\" menu so I can control if they're on or off by default?"
+symptom = "On 2026-12-24 the pathswitch tray started from a scheduled task at every sign-in and had no entry in Windows' Startup apps, so the owner could not switch it off there."
+asked = "2026-12-24"
+on = "DESKTOP-ML5F3PJ"
+
+run = [
+  '"{python}" "{checkout}\checks\tray_check.py" autostart',
+]
+
+# The tray has an entry in Startup apps.
+[measure.startup_listed]
+min = 1
+
+# Nothing else starts it at sign-in, whatever that list says.
+[measure.logon_triggers]
+max = 0

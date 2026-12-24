@@ -14,6 +14,11 @@ symptom = "On 2026-12-19 the tray showed a notice telling the owner to restart (
 asked = "2026-12-19"
 on = "DESKTOP-ML5F3PJ"
 
+# While the owner keeps the tray off in Windows' Startup apps, there is none to judge.
+owner_switch = [
+  '"{python}" "{checkout}\checks\tray_check.py" wanted',
+]
+
 run = [
   '"{python}" "{checkout}\checks\tray_check.py" logged',
 ]
