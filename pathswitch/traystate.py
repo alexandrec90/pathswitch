@@ -14,11 +14,12 @@ from dataclasses import dataclass, replace
 OTHER_STEP_MB = 25.0  # each time this much more non-game data crosses a backup, say so
 STALE_S = 30.0  # the watcher writes every 5 s; three times that and more is not answering
 READ_S = 2.0  # how often the tray reads the status
-# Further reads a problem must last before the owner is told. Seven notices from 2026-12-20
+# Seconds awake a problem must last before the owner is told. Seven notices from 2026-12-20
 # to 2026-12-22 were each over in 2 to 19 s: a PC out of memory or just awake, or one
-# refused read. Counted in reads, not clock time, so hours asleep do not use the wait up.
-PATIENCE_READS = 12
-PATIENCE_S = PATIENCE_READS * READ_S
+# refused read. Time awake, so hours asleep do not use the wait up; not a count of reads,
+# as it once was: a PC short of memory delays them, and a problem of 30 s went untold
+# (2026-12-23). Between two reads, so that one a little early does not cost another.
+PATIENCE_S = 23.0
 
 OK, BACKUP, LIMIT, OFF, PROBLEM = "ok", "backup", "limit", "off", "problem"
 
@@ -92,16 +93,37 @@ def _game_text(status: dict) -> str:
     return "game protected"
 
 
-def settle(told: View | None, new: View, bad_reads: int) -> tuple[View | None, int]:
-    """(the view the owner should know of now, problem reads in a row). ``told`` is the one
-    they knew of: it stands while a new problem is younger than PATIENCE_READS, so a short
-    one raises no notice, and what changed during it is still told once it is over."""
+@dataclass(frozen=True)
+class Outage:
+    """The problem reads in a row so far, in seconds of the tray's awake clock."""
+
+    since: float
+    last: float
+    reads: int = 1
+    gap: float = 0.0  # the longest wait between two of them
+
+    def read_again(self, now: float) -> Outage:
+        return Outage(self.since, now, self.reads + 1, max(self.gap, now - self.last))
+
+    def describe(self, now: float) -> str:
+        """For the tray's log once it is over: whether the reads kept up with the clock."""
+        gap = max(self.gap, now - self.last)
+        return f"{now - self.since:.0f} s awake, {self.reads} reads, longest gap {gap:.1f} s"
+
+
+def settle(
+    told: View | None, new: View, outage: Outage | None, now: float
+) -> tuple[View, Outage | None]:
+    """(the view the owner should know of now, the problem still going). ``told`` is the one
+    they knew of: it stands while a new problem is younger than PATIENCE_S, so a short one
+    raises no notice, and what changed during it is still told once it is over. ``now`` is
+    in seconds awake."""
     if new.kind != PROBLEM:
-        return new, 0
-    bad_reads += 1
-    if told is None or told.kind == PROBLEM or bad_reads > PATIENCE_READS:
-        return new, bad_reads
-    return told, bad_reads
+        return new, None
+    outage = Outage(now, now) if outage is None else outage.read_again(now)
+    if told is None or told.kind == PROBLEM or now - outage.since >= PATIENCE_S:
+        return new, outage
+    return told, outage
 
 
 def notices(before: View | None, after: View) -> list[tuple[str, str]]:

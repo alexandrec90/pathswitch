@@ -278,23 +278,24 @@ def test_notices_on_moves_caps_problems_and_primary_change():
     assert traystate.notices(None, ok) == []
 
 
-def told_over(views):
+def told_over(views, every_s=traystate.READ_S):
     """The notice titles the owner gets as the tray reads ``views`` one after another."""
-    told, bad, out = None, 0, []
-    for v in views:
+    told, outage, out = None, None, []
+    for i, v in enumerate(views):
         before = told
-        told, bad = traystate.settle(before, v, bad)
+        told, outage = traystate.settle(before, v, outage, 1000.0 + i * every_s)
         out += titles(before, told)
     return out
 
 
 OK_VIEW = traystate.view(status(), True, NOW)
 PROBLEM_VIEW = traystate.view(None, True, NOW)
+FULL_WAIT = int(traystate.PATIENCE_S // traystate.READ_S) + 1  # problem reads within the wait
 
 
 def test_a_short_problem_raises_no_notice():
     """2026-12-22: 'turn off or restart' for a watcher that was back 8 s later."""
-    blip = [OK_VIEW] + [PROBLEM_VIEW] * traystate.PATIENCE_READS + [OK_VIEW]
+    blip = [OK_VIEW] + [PROBLEM_VIEW] * FULL_WAIT + [OK_VIEW]
     assert told_over(blip * 3) == []
 
 
@@ -302,8 +303,29 @@ def test_the_wait_outlasts_every_false_alarm_seen():
     assert 19 < traystate.PATIENCE_S < traystate.STALE_S
 
 
+def test_slow_reads_do_not_stretch_the_wait():
+    """2026-12-23 15:50: 30 s without an answer and no notice, as the wait was counted in
+    reads and a PC short of memory delays them (on the 24th the thirteenth came at 38 s)."""
+    assert told_over([OK_VIEW] + [PROBLEM_VIEW] * 11, every_s=2.8) == [
+        "pathswitch is not responding"
+    ]
+    assert told_over([OK_VIEW, PROBLEM_VIEW, PROBLEM_VIEW], every_s=28.0) == [
+        "pathswitch is not responding"
+    ]
+
+
+def test_an_outage_says_how_it_was_read():
+    outage = None
+    for at in (10.0, 12.0, 21.5):
+        _, outage = traystate.settle(OK_VIEW, PROBLEM_VIEW, outage, at)
+    assert outage == traystate.Outage(since=10.0, last=21.5, reads=3, gap=9.5)
+    assert outage.describe(24.0) == "14 s awake, 3 reads, longest gap 9.5 s"
+    assert outage.describe(40.0) == "30 s awake, 3 reads, longest gap 18.5 s"
+    assert traystate.settle(OK_VIEW, OK_VIEW, outage, 24.0) == (OK_VIEW, None)
+
+
 def test_a_lasting_problem_is_told_once():
-    lasting = [OK_VIEW] + [PROBLEM_VIEW] * (traystate.PATIENCE_READS + 1)
+    lasting = [OK_VIEW] + [PROBLEM_VIEW] * (FULL_WAIT + 1)
     assert told_over(lasting) == ["pathswitch is not responding"]
     assert told_over([*lasting, PROBLEM_VIEW, PROBLEM_VIEW, OK_VIEW]) == [
         "pathswitch is not responding"
