@@ -26,8 +26,10 @@ import datetime as dt
 import json
 import os
 import sys
+import time
 from ctypes import wintypes as w
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -96,6 +98,16 @@ def log_line(text: str, now: dt.datetime, path: Path = TRAY_LOG) -> bool:
     return True
 
 
+def awake_s() -> float:
+    """Seconds on a clock that stops while the PC sleeps. ``time.monotonic`` does so
+    everywhere but on Windows, where it counts the hours asleep too."""
+    if sys.platform != "win32":
+        return time.monotonic()
+    ticks = ctypes.c_ulonglong()  # of 100 ns
+    ctypes.WinDLL("kernel32").QueryUnbiasedInterruptTime(ctypes.byref(ticks))
+    return ticks.value / 1e7
+
+
 def write_switch(enabled: bool, path: Path = CONTROL_PATH) -> bool:
     """Write the off switch in place (the owner may modify that file but not create files
     beside it); False when Windows refused."""
@@ -130,7 +142,8 @@ class NOTIFYICONDATAW(ctypes.Structure):
     ]
 
 
-# WINFUNCTYPE exists on Windows only; the fallback keeps the module importable for tests.
+# Both exist on Windows only; the fallbacks keep the module importable for tests.
+WinDLL: Any = getattr(ctypes, "WinDLL", None)
 WNDPROC = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)(
     ctypes.c_ssize_t, w.HWND, w.UINT, w.WPARAM, w.LPARAM
 )
@@ -153,8 +166,8 @@ class WNDCLASSW(ctypes.Structure):
 
 class Tray:
     def __init__(self) -> None:
-        self.user32 = ctypes.WinDLL("user32", use_last_error=True)
-        self.shell32 = ctypes.WinDLL("shell32")
+        self.user32 = WinDLL("user32", use_last_error=True)
+        self.shell32 = WinDLL("shell32")
         u = self.user32
         u.DefWindowProcW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
         u.DefWindowProcW.restype = ctypes.c_ssize_t
@@ -193,9 +206,9 @@ class Tray:
         self.switch_on = read_enabled(CONTROL_PATH, True)
         self.current: traystate.View | None = None  # what the icon shows
         self.told: traystate.View | None = None  # what the owner knows of (traystate.settle)
-        self.bad_reads = 0
+        self.outage: traystate.Outage | None = None  # the watcher not answering, while it lasts
         self._proc = WNDPROC(self._wndproc)  # kept referenced for the window's lifetime
-        hinst = ctypes.WinDLL("kernel32").GetModuleHandleW(None)
+        hinst = WinDLL("kernel32").GetModuleHandleW(None)
         wc = WNDCLASSW(lpfnWndProc=self._proc, hInstance=hinst, lpszClassName="pathswitch-tray")
         u.RegisterClassW(ctypes.byref(wc))
         self.hwnd = u.CreateWindowExW(
@@ -207,7 +220,7 @@ class Tray:
         self.added = False
         # checks/tray_check.py counts false alarms from the first start that says "notices after".
         log_line(
-            f"TRAY START pid {os.getpid()}, notices after {traystate.PATIENCE_S:.0f} s: "
+            f"TRAY START pid {os.getpid()}, notices after {traystate.PATIENCE_S:.0f} s awake: "
             f"{Path(__file__).resolve()}",
             dt.datetime.now(),
         )
@@ -223,15 +236,14 @@ class Tray:
         why = ""
         if new.kind == traystate.PROBLEM:
             why = traystate.problem_reason(status, now, read_error)
-        before = self.told
-        self.told, self.bad_reads = traystate.settle(before, new, self.bad_reads)
-        if self.bad_reads == 1 and before is not None:
+        before, outage, awake = self.told, self.outage, awake_s()
+        self.told, self.outage = traystate.settle(before, new, outage, awake)
+        if outage is None and self.outage is not None and before is not None:
             log_line(f"UNANSWERED: {why}", now)
         for title, text in traystate.notices(before, self.told):
             self.notify(title, text, NIIF_WARNING, why)
-        was_problem = self.current is not None and self.current.kind == traystate.PROBLEM
-        if was_problem and new.kind != traystate.PROBLEM:
-            log_line(f"RECOVERED: {new.tip}", now)
+        if outage is not None and self.outage is None:
+            log_line(f"RECOVERED: {new.tip} [{outage.describe(awake)}]", now)
         self.current = new
         self.nid.hIcon = self.user32.LoadIconW(None, ctypes.c_void_p(ICONS[new.kind]))
         self.nid.szTip = new.tip[:127]
@@ -283,7 +295,7 @@ class Tray:
                     "Could not change pathswitch", f"Windows refused to write {CONTROL_PATH}."
                 )
             self.refresh()
-        elif cmd == CMD_LOG:
+        elif cmd == CMD_LOG and sys.platform == "win32":
             with contextlib.suppress(OSError):
                 os.startfile(LOG_PATH)  # noqa: S606 - opens the log in the owner's editor
         elif cmd == CMD_QUIT:

@@ -1,5 +1,6 @@
 import datetime as dt
 import json
+import time
 
 from scriptload import load_script
 
@@ -99,16 +100,17 @@ class FakeShell:
         return 1
 
 
-def run_tray(monkeypatch, fresh_reads):
+def run_tray(monkeypatch, fresh_reads, every_s=tray.traystate.READ_S):
     """The log lines of a tray whose reads find the watcher answering or not, in order."""
     t = tray.Tray.__new__(tray.Tray)  # no window: only what refresh() uses
     t.user32 = t.shell32 = FakeShell()
     t.nid, t.added = tray.NOTIFYICONDATAW(), True
-    t.switch_on, t.current, t.told, t.bad_reads = True, None, None, 0
+    t.switch_on, t.current, t.told, t.outage = True, None, None, None
     lines = []
     monkeypatch.setattr(tray, "log_line", lambda text, now: lines.append(text))
     monkeypatch.setattr(tray, "read_enabled", lambda path, last: True)
-    for fresh in fresh_reads:
+    for i, fresh in enumerate(fresh_reads):
+        monkeypatch.setattr(tray, "awake_s", lambda at=i * every_s: at)
         doc = {"time": dt.datetime.now().isoformat(), "primary": "Ethernet"}
         answer = (doc, "") if fresh else (None, "PermissionError: in use")
         monkeypatch.setattr(tray, "read_status_why", lambda answer=answer: answer)
@@ -121,13 +123,27 @@ def test_refresh_logs_a_short_problem_without_a_notice(monkeypatch):
     heads, lines = run_tray(monkeypatch, [True, False, False, True])
     assert heads == ["UNANSWERED", "RECOVERED"]
     assert lines[0] == "UNANSWERED: status.json unreadable: PermissionError: in use"
+    assert lines[1].endswith("[4 s awake, 2 reads, longest gap 2.0 s]")
 
 
 def test_refresh_notifies_once_of_a_problem_that_lasts(monkeypatch):
-    reads = [True] + [False] * (tray.traystate.PATIENCE_READS + 5) + [True]
-    heads, lines = run_tray(monkeypatch, reads)
+    heads, lines = run_tray(monkeypatch, [True] + [False] * 18 + [True])
     assert heads == ["UNANSWERED", "NOTICE pathswitch is not responding", "RECOVERED"]
     assert lines[1].endswith("[status.json unreadable: PermissionError: in use]")
+
+
+def test_refresh_notifies_in_time_when_the_pc_delays_its_reads(monkeypatch):
+    """2026-12-23 15:50:01 to 15:50:31: unanswered for 30 s, and the owner never told."""
+    heads, lines = run_tray(monkeypatch, [True] + [False] * 11 + [True], every_s=2.73)
+    assert heads == ["UNANSWERED", "NOTICE pathswitch is not responding", "RECOVERED"]
+    assert lines[2].endswith("[30 s awake, 11 reads, longest gap 2.7 s]")
+
+
+def test_awake_clock_runs_forward_in_seconds():
+    before, wall = tray.awake_s(), time.monotonic()
+    time.sleep(0.1)
+    # The clock ticks in steps of up to 16 ms on Windows.
+    assert 0.05 < tray.awake_s() - before < time.monotonic() - wall + 0.05
 
 
 def test_refresh_at_the_trays_start_logs_only_the_recovery(monkeypatch):
