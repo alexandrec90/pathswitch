@@ -186,7 +186,46 @@ def test_alarms_ignores_other_lines_and_a_problem_cut_by_a_restart():
     assert counts(log) == (1, 0, 0)
 
 
+MISSED = (
+    WAITING_START
+    + "2026-12-22 12:10:00.000 UNANSWERED: stale\n2026-12-22 12:11:00.000 RECOVERED: on\n"
+)
+
+
+def test_alarms_counts_from_the_last_install():
+    """One missed notice kept the check red after the fix for it was installed."""
+    assert counts(MISSED) == (1, 0, 1)
+    installed = dt.datetime(2026, 12, 22, 12, 30)
+    assert tuple(tray_check.alarms(MISSED, LATER, installed).values()) == (0, 0, 0)
+    again = MISSED + "2026-12-22 12:40:00.000 UNANSWERED: stale\n"
+    assert tuple(tray_check.alarms(again, LATER, installed).values()) == (1, 0, 1)
+
+
+def test_alarms_with_no_waiting_tray_counts_the_whole_log_whatever_was_installed():
+    installed = dt.datetime(2026, 12, 22, 12, 30)
+    assert tuple(tray_check.alarms(OLD_ALARMS, LATER, installed).values()) == (2, 2, 0)
+
+
+def test_installed_since_is_local_and_none_when_unreadable():
+    assert tray_check.installed_since("2026-12-22T12:30:00") == dt.datetime(2026, 12, 22, 12, 30)
+    aware = dt.datetime(2026, 12, 22, 12, 30, tzinfo=dt.UTC)
+    local = aware.astimezone().replace(tzinfo=None)
+    assert tray_check.installed_since(aware.isoformat()) == local
+    assert tray_check.installed_since("") is None
+    assert tray_check.installed_since("soon") is None
+
+
+def test_alarms_command_counts_from_what_devkit_hands_it(monkeypatch, tmp_path, capsys):
+    log = tmp_path / "tray.log"
+    log.write_text(MISSED, encoding="utf-8")
+    monkeypatch.setattr(tray_check, "TRAY_LOG", log)
+    monkeypatch.setenv("DEVKIT_ACCEPTANCE_SINCE", "2026-12-22T12:30:00")
+    assert tray_check.main(["alarms"]) == 0
+    assert "missed_alarms = 0" in capsys.readouterr().out
+
+
 def test_alarms_command_reads_the_tray_log(monkeypatch, tmp_path, capsys):
+    monkeypatch.delenv("DEVKIT_ACCEPTANCE_SINCE", raising=False)
     log = tmp_path / "tray.log"
     log.write_text(OLD_ALARMS, encoding="utf-8")
     monkeypatch.setattr(tray_check, "TRAY_LOG", log)
