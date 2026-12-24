@@ -1,6 +1,7 @@
 """Taskbar tray icon for pathswitch: shows what it is doing, and turns it off or on.
 
-Started at logon in the owner's session by the ``pathswitch-tray`` task (deploy.py) under
+Started in the owner's session by its entry in Windows' Startup apps, when the owner has that
+on, or from the Start menu's "pathswitch tray" (deploy.py installs both), under
 ``pythonw.exe``: no console, no elevation. Every two seconds it reads the watcher's
 status.json and redraws; right-click for the menu:
 

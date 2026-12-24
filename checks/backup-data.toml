@@ -46,6 +46,6 @@ max = 50
 [measure.split_recorded]
 min = 1
 
-# The tray, which tells the owner what the hotspot is costing, is running.
-[measure.tray_running]
-min = 1
+# tray_running is printed, not bounded: since 2026-12-24 the owner may keep the tray, which
+# tells them what the hotspot is costing, off in Windows' Startup apps. The caps above hold
+# without it, and checks/tray-current.toml requires it whenever it is wanted.

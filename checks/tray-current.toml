@@ -15,6 +15,11 @@ symptom = "On 2026-12-19 the tray on the owner's desktop was still the 2026-12-1
 asked = "2026-12-13"
 on = "DESKTOP-ML5F3PJ"
 
+# While the owner keeps the tray off in Windows' Startup apps, there is none to judge.
+owner_switch = [
+  '"{python}" "{checkout}\checks\tray_check.py" wanted',
+]
+
 run = [
   '"{python}" "{checkout}\checks\tray_check.py" current',
 ]

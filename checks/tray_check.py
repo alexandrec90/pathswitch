@@ -28,6 +28,13 @@ false_alarms (notices for one over within BLIP_S) and missed_alarms (no notice f
 that lasted over LASTING_S); see ``alarms``. They count from when this PC last installed
 pathswitch, which devkit's acceptance run hands over as DEVKIT_ACCEPTANCE_SINCE.
 
+``wanted`` prints ``on = 0`` while the owner has the tray switched off in Windows' Startup
+apps and none is running, else ``on = 1``: the owner_switch of the checks that need a tray.
+
+``autostart`` prints startup_listed, 1 when the tray has an entry in Startup apps, and
+logon_triggers, how many triggers its scheduled task has: one would start the tray whatever
+that list says.
+
 The test switches pathswitch off for a few seconds and back on. It never runs while a
 game is running (turning off would pull its routes and drop it) or while the owner has
 switched pathswitch off (``switch`` prints ``on = 0`` then, the check's owner_switch):
@@ -40,6 +47,8 @@ with its age. Before any test has run, they print failing values.
     python checks/tray_check.py current
     python checks/tray_check.py logged
     python checks/tray_check.py alarms
+    python checks/tray_check.py wanted
+    python checks/tray_check.py autostart
 """
 
 from __future__ import annotations
@@ -49,12 +58,17 @@ import datetime as dt
 import ipaddress
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from pathswitch import startupapp
 
 STATE = Path(r"C:\ProgramData\pathswitch")
 CONTROL = STATE / "control.json"
@@ -256,11 +270,19 @@ def _write_switch(enabled: bool) -> bool:
     return True
 
 
-def _output(*argv: str) -> str:
-    r = subprocess.run(  # argv are this module's own literals, never input
+def _run(argv: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # argv are this module's own literals, never input
         argv, capture_output=True, text=True, check=False, creationflags=NO_WINDOW
     )
-    return r.stdout
+
+
+def _output(*argv: str) -> str:
+    return _run(list(argv)).stdout
+
+
+def triggers(task_xml: str) -> int:
+    """How many triggers a task has, from ``schtasks /Query /XML``."""
+    return len(re.findall(r"<\w+Trigger\b", task_xml))
 
 
 def toggle_test(tunnel_ip: str) -> dict[str, float]:
@@ -335,7 +357,18 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("current")
     sub.add_parser("logged")
     sub.add_parser("alarms")
+    sub.add_parser("wanted")
+    sub.add_parser("autostart")
     args = ap.parse_args(argv)
+    if args.cmd == "wanted":
+        off = startupapp.is_off(_run) and not tray_running(command_lines())
+        print(f"on = {int(not off)}")
+        return 0
+    if args.cmd == "autostart":
+        print(f"startup_listed = {int(startupapp.is_listed(_run))}")
+        task = _output("schtasks", "/Query", "/TN", "pathswitch-tray", "/XML")
+        print(f"logon_triggers = {triggers(task)}")
+        return 0
     if args.cmd == "alarms":
         since = installed_since(os.environ.get("DEVKIT_ACCEPTANCE_SINCE", ""))
         for name, count in alarms(_read(TRAY_LOG) or "", dt.datetime.now(), since).items():

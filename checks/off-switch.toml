@@ -22,9 +22,8 @@ run = [
   '"{python}" "{checkout}\checks\tray_check.py" report',
 ]
 
-# The tray icon is running in the owner's session.
-[measure.tray_running]
-min = 1
+# tray_running is printed, not bounded: since 2026-12-24 the owner may keep the tray off in
+# Windows' Startup apps. checks/tray-current.toml requires it whenever it is wanted.
 
 # The watcher is alive and answering the off switch: its status is fresh.
 [measure.status_age_s]
