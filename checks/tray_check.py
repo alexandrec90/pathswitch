@@ -38,7 +38,9 @@ that list says.
 ``together`` prints startup_listed; own_starts, the triggers of the watcher's and the tray's
 tasks and a tunnel service that starts with Windows, each of which would start a part of
 pathswitch without the owner; and apart, how many of the watcher and the tunnel run while the
-tray does not, or the reverse, once that has had TOGETHER_S to settle.
+tray does not, or the reverse, once that has had TOGETHER_S to settle. From tray.log and the
+watcher's log, since the last install: whole_runs, not_started, not_ended and games_cut (see
+``followed``).
 
 The test switches pathswitch off for a few seconds and back on. It never runs while a
 game is running (turning off would pull its routes and drop it) or while the owner has
@@ -88,6 +90,7 @@ WAIT_S = 20.0
 STAMP = Path(r"C:\Program Files\pathswitch\VERSION")
 NO_TRAY = 999999.0
 TRAY_LOG = Path(r"C:\ProgramData\netlog\tray.log")
+WATCHER_LOG = TRAY_LOG.with_name("pathswitch.log")
 NO_LOG = 999999.0
 TRAY_TASK = "pathswitch-tray"
 BLIP_S = 20.0  # a problem over this soon was not worth a notice
@@ -158,10 +161,8 @@ def installed_since(raw: str) -> dt.datetime | None:
     return when.astimezone().replace(tzinfo=None) if when.tzinfo else when
 
 
-def alarm_lines(log: str, since: dt.datetime | None = None) -> list[tuple[dt.datetime, str]]:
-    """tray.log's stamped lines, from the first start of a tray that waits before it
-    notifies and, given ``since``, from then: an alarm the installed fix ended must not
-    keep the check red. All of them when no such tray ever started."""
+def stamped(log: str) -> list[tuple[dt.datetime, str]]:
+    """(when, what) for each stamped line of the tray's or the watcher's log."""
     out = []
     for line in log.splitlines():
         try:
@@ -169,6 +170,66 @@ def alarm_lines(log: str, since: dt.datetime | None = None) -> list[tuple[dt.dat
         except ValueError:
             continue
         out.append((stamp, line[STAMP_LEN:].strip()))
+    return out
+
+
+def games_cut(watcher: list[tuple[dt.datetime, str]]) -> int:
+    """Times the watcher ended for want of a tray with a game still routed: it says why it
+    ends, then takes the game's routes away, then stops."""
+    cut = 0
+    orphaned = False
+    for _, text in watcher:
+        if text.startswith("ENDING"):
+            orphaned = "the tray is not open" in text
+        elif text == "stop" or text.startswith("start ("):
+            orphaned = False
+        elif text.startswith("GAME OFF") and orphaned:
+            cut += 1
+    return cut
+
+
+def followed(
+    tray_log: str, watcher_log: str, now: dt.datetime, since: dt.datetime | None = None
+) -> dict[str, int]:
+    """Whether the watcher did what the owner did with the tray, from both logs.
+
+    ``whole_runs`` counts an opening the watcher ran for, then a Quit it ended after;
+    ``not_started`` and ``not_ended`` count the openings and Quits it did not follow within
+    TOGETHER_S. One that the owner undid, or that happened, less than that ago proves nothing."""
+    watcher = [line for line in stamped(watcher_log) if since is None or line[0] >= since]
+    begun = [at for at, text in watcher if text.startswith("start (")]
+    ended = [at for at, text in watcher if text == "stop"]
+    acts = [
+        (at, text.startswith("TRAY START"))
+        for at, text in stamped(tray_log)
+        if text.startswith(("TRAY START", "QUIT")) and (since is None or at >= since)
+    ]
+    count = {"whole_runs": 0, "not_started": 0, "not_ended": 0, "games_cut": games_cut(watcher)}
+    settle = dt.timedelta(seconds=TOGETHER_S)
+    ran = False  # the watcher ran for the last opening
+    for i, (at, opened) in enumerate(acts):
+        until = at + settle
+        undone = until > (acts[i + 1][0] if i + 1 < len(acts) else now)
+        running = max([t for t in begun if t <= at], default=dt.datetime.min) > max(
+            [t for t in ended if t <= at], default=dt.datetime.min
+        )
+        came = running or any(at <= t <= until for t in begun)
+        if opened:
+            ran = came
+            count["not_started"] += not came and not undone
+        elif came:
+            gone = any(at <= t <= until for t in ended)
+            count["whole_runs"] += ran and gone
+            count["not_ended"] += not gone and not undone
+            ran = False
+    return count
+
+
+def alarm_lines(log: str, since: dt.datetime | None = None) -> list[tuple[dt.datetime, str]]:
+    """tray.log's stamped lines, from the first start of a tray that waits before it
+    notifies and, given ``since``, from then: an alarm the installed fix ended must not
+    keep the check red. All of them when no such tray ever started."""
+    out = stamped(log)
     for i, (_, text) in enumerate(out):
         if text.startswith("TRAY START") and "notices after" in text:
             return [line for line in out[i:] if since is None or line[0] >= since]
@@ -337,10 +398,13 @@ def together(timeout_s: float = TOGETHER_S) -> dict[str, int]:
     # A task this account may not even read is the old one, which started by itself.
     starts = sum(triggers(t.stdout) if t.returncode == 0 else 1 for t in tasks)
     starts += "AUTO_START" in _output("sc", "qc", service)
+    since = installed_since(os.environ.get("DEVKIT_ACCEPTANCE_SINCE", ""))
+    logs = _read(TRAY_LOG) or "", _read(WATCHER_LOG) or ""
     return {
         "startup_listed": int(startupapp.is_listed(_run)),
         "own_starts": starts,
         "apart": count(),
+        **followed(*logs, dt.datetime.now(), since),
     }
 
 

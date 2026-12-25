@@ -4,11 +4,17 @@
 # `apart` is how many of the three are not doing what the tray does, read again for up to 45 s:
 # starting and stopping each take some seconds. A watcher holding a game's connection after the
 # tray crashed is not counted (pathswitch/lifetime.py).
+#
+# That alone passes while everything is closed, without pathswitch ever having been opened or
+# quit (the checker of 2026-12-24 refused it for that). So the check also reads each opening and
+# each Quit since the last install from the tray's log, and what the watcher did from its own,
+# and waits until it has seen one of each.
 
 request = "\"pathswitch tray: this is only the icon and its menu.\" - there wouldn't be much point to only controlling whether the icon shows up. Can you please have it control the entire process? If I run it manually, that should also start both. Quitting from tray should similarly end both."
 symptom = "On 2026-12-24 the Startup apps entry and the tray's Quit governed only the icon: the watcher started at every boot and again within a minute of being stopped, and the tunnel's service ran all the time."
 asked = "2026-12-24"
 on = "DESKTOP-ML5F3PJ"
+case = "whole_runs"
 
 run = [
   '"{python}" "{checkout}\checks\tray_check.py" together',
@@ -21,4 +27,20 @@ min = 1
 max = 0
 
 [measure.apart]
+max = 0
+
+# Times pathswitch was opened and the watcher ran, then quit and the watcher ended.
+[measure.whole_runs]
+min = 1
+
+# Openings the watcher did not follow within 45 s.
+[measure.not_started]
+max = 0
+
+# Quits after which the watcher still ran 45 s later.
+[measure.not_ended]
+max = 0
+
+# Routed games cut off because the tray was gone, without the owner having quit.
+[measure.games_cut]
 max = 0

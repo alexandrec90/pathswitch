@@ -464,4 +464,70 @@ def test_together_counts_what_starts_by_itself(monkeypatch):
     monkeypatch.setattr(tray_check, "_status", dict)
     monkeypatch.setattr(tray_check, "command_lines", str)
     monkeypatch.setattr(tray_check.startupapp, "is_listed", lambda _run: True)
-    assert tray_check.together(0.0) == {"startup_listed": 1, "own_starts": 2, "apart": 0}
+    unseen = {"whole_runs": 0, "not_started": 0, "not_ended": 0, "games_cut": 0}
+    assert tray_check.together(0.0) == {
+        "startup_listed": 1,
+        "own_starts": 2,
+        "apart": 0,
+        **unseen,
+    }
+
+
+OPENED = "2026-12-24 12:00:00.000 TRAY START pid 1, notices after 23 s awake: tray.py\n"
+QUIT = "2026-12-24 12:10:00.000 QUIT by the owner\n"
+RAN = "2026-12-24 12:00:03.000 start (dry=False, relay=192.0.2.1, games=Game.exe)\n"
+ENDED = "2026-12-24 12:10:01.000 ENDING: the owner quit pathswitch\n2026-12-24 12:10:01.001 stop\n"
+
+
+def followed(tray, watcher, now="2026-12-24T13:00:00", since=None):
+    """(whole_runs, not_started, not_ended, games_cut)"""
+    when = dt.datetime.fromisoformat
+    said = tray_check.followed(tray, watcher, when(now), when(since) if since else None)
+    return tuple(said.values())
+
+
+@pytest.mark.parametrize(
+    ("tray", "watcher", "want"),
+    [
+        ("", "", (0, 0, 0, 0)),  # 2026-12-24: all closed, which used to pass by itself
+        (OPENED + QUIT, RAN + ENDED, (1, 0, 0, 0)),
+        (OPENED, RAN, (0, 0, 0, 0)),  # open still: no Quit seen yet
+        (OPENED, "", (0, 1, 0, 0)),
+        (OPENED + QUIT, RAN, (0, 0, 1, 0)),  # the icon closed, the watcher runs on
+        (OPENED + QUIT, "", (0, 1, 0, 0)),  # it never ran, so nothing was left to end
+    ],
+)
+def test_followed_counts_openings_and_quits(tray, watcher, want):
+    assert followed(tray, watcher) == want
+
+
+def test_followed_does_not_judge_what_was_undone_or_is_only_just_done():
+    assert followed(OPENED, "", now="2026-12-24T12:00:20") == (0, 0, 0, 0)
+    assert followed(OPENED + QUIT, RAN, now="2026-12-24T12:10:20") == (0, 0, 0, 0)
+    reopened = QUIT.replace("12:10:00", "12:00:06")
+    assert followed(OPENED + reopened, "") == (0, 0, 0, 0)
+
+
+def test_followed_takes_a_watcher_already_running_as_started():
+    """A tray replaced within the watcher's grace: the same watcher goes on."""
+    again = OPENED.replace("12:00:00", "12:05:00")
+    assert followed(OPENED + again + QUIT, RAN + ENDED) == (1, 0, 0, 0)
+
+
+def test_followed_counts_from_the_last_install():
+    assert followed(OPENED, "", since="2026-12-24T12:30:00") == (0, 0, 0, 0)
+
+
+def test_followed_counts_a_game_cut_by_a_tray_crash_not_by_a_quit():
+    off = "2026-12-24 12:10:01.000 GAME OFF: removing game routes\n"
+    crash = "2026-12-24 12:10:00.500 ENDING: the tray is not open\n"
+    stop = "2026-12-24 12:10:02.000 stop\n"
+    assert followed("", RAN + crash + off + stop) == (0, 0, 0, 1)
+    assert followed("", RAN + crash.replace("the tray is not open", "the owner quit") + off) == (
+        0,
+        0,
+        0,
+        0,
+    )
+    held = off + "2026-12-24 12:10:03.000 ENDING: the tray is not open\n" + stop
+    assert followed("", RAN + held) == (0, 0, 0, 0)  # the game exited first
