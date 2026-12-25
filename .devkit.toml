@@ -17,14 +17,14 @@ app = "pathswitch/"
 tests = "tests/"
 unit_tests = "tests"
 
-# The interpreter this project is pinned to — the same version `pyproject.toml`'s
-# `requires-python`, mypy and ruff's `target-version` carry. A lockfile pins the
-# packages but never the interpreter, so `worktree.py provision` built an ephemeral
-# box's .venv from whatever Python happened to run it — the workstation default,
-# which is a newer release than this on most machines. Keep this in step when you
-# move the version elsewhere.
+# The interpreter this project is pinned to — the same version every workflow's
+# `python-version` carries (`tests/test_ci_tier.py` holds them together). Not
+# `pyproject.toml`'s `requires-python`, which is a floor: mypy's `python_version` and
+# ruff's `target-version` follow that one, not this. A lockfile pins the packages but
+# never the interpreter, so `worktree.py provision` built an ephemeral box's .venv from
+# whatever Python happened to run it — the workstation default.
 [python]
-version = "3.12"
+version = "3.14"
 
 # How a finished session's work reaches the default branch. `direct` merges first: a PR
 # from `/land` (or Claude Code's built-in `/ship`) merges as soon as it opens, no hook
