@@ -6,7 +6,7 @@ Game connection failover: WireGuard relay, best-path selection across any networ
 
 | Layer | Choice |
 | --- | --- |
-| Language | Python 3.12 |
+| Language | Python 3.14 |
 | Tests | pytest |
 | Lint | ruff |
 
