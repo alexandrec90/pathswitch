@@ -81,6 +81,17 @@ STARTED = "TRAY START pid 1, notices after 23 s awake: tray.py"
         (installed(100, "off", "off", "closed"), [], {}),
         (installed(100, "off", "off", "closed"), [(99, STARTED)], {"opened_unasked": 1}),
         (installed(100, "off", "off", "closed"), [(120, STARTED)], {}),  # the owner, after it
+        # 2026-12-25: the tray's log ends with a Quit, whatever the deploy took for a tray.
+        (
+            installed(100, "off", "off", "open"),
+            [(0, STARTED), (50, PLAIN), (106, STARTED)],
+            {"opened_unasked": 1},
+        ),
+        (  # quit, then opened by hand again just before the deploy
+            installed(100, "off", "off", "open"),
+            [(50, PLAIN), (70, STARTED), (101, STARTED)],
+            {"hand_restarted": 1, "seen": 1},
+        ),
         (installed(100, "on", "off", "closed"), [], {"choice_changed": 1}),
         (installed(100, "new", "off", "closed"), [], {}),  # the first install sets it off
     ],

@@ -112,6 +112,18 @@ def in_game(tray: Lines, watcher: Lines, since: dt.datetime | None) -> dict[str,
     }
 
 
+def quit_before(tray: Lines, at: dt.datetime) -> bool:
+    """Whether the tray's own log had ended with a Quit when the deploy at ``at`` started one:
+    then none was open, whatever the deploy took for one (2026-12-25: an agent's command line)."""
+    events = [(t, text) for t, text in tray if text.startswith(("TRAY START", "QUIT"))]
+    starts = [
+        i
+        for i, (t, text) in enumerate(events)
+        if text.startswith("TRAY START") and abs((t - at).total_seconds()) <= RESTART_S
+    ]
+    return bool(starts and starts[-1] and events[starts[-1] - 1][1].startswith("QUIT"))
+
+
 def across_deploys(deploys: Lines, tray: Lines) -> dict[str, int]:
     """The measures of checks/deploy-keeps-choice.toml."""
     count = dict.fromkeys(("kept_on", "hand_restarted", "seen"), 0)
@@ -122,14 +134,15 @@ def across_deploys(deploys: Lines, tray: Lines) -> dict[str, int]:
         version, before, after, was = m.groups()
         near = [(t - at).total_seconds() for t in starts]
         started = any(-RESTART_S <= s <= RESTART_S for s in near)
+        mistaken = was == "open" and quit_before(tray, at)
         count["kept_on"] += before == after == "on"
-        count["hand_restarted"] += before == "off" and was == "open" and started
+        count["hand_restarted"] += before == "off" and was == "open" and started and not mistaken
         if version != installs[-1][1][1]:
             continue
         faults["choice_changed"] += before != "new" and before != after
         faults["not_restarted"] += was == "open" and not started
-        faults["opened_unasked"] += (
-            before == "off" and was == "closed" and any(-RESTART_S <= s <= 0 for s in near)
+        faults["opened_unasked"] += before == "off" and (
+            mistaken or (was == "closed" and any(-RESTART_S <= s <= 0 for s in near))
         )
     count["seen"] = (count["kept_on"] > 0) + (count["hand_restarted"] > 0)
     return {**count, **faults}

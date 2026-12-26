@@ -1,5 +1,6 @@
 import argparse
 import datetime as dt
+import fnmatch
 import json
 import subprocess
 import tomllib
@@ -443,7 +444,7 @@ def test_restart_tray_ends_the_logon_instance_stops_strays_then_runs(monkeypatch
     monkeypatch.setattr(deploy, "_run", run)
     deploy.restart_tray()
     assert run.calls[0] == ["schtasks", "/End", "/TN", "pathswitch-tray"]
-    assert run.calls[1] == deploy.stop_processes_cmd("*pathswitch*tray.py*")
+    assert run.calls[1] == deploy.stop_processes_cmd(deploy.TRAY_PATTERN)
     assert run.calls[2] == ["schtasks", "/Run", "/TN", "pathswitch-tray"]
 
 
@@ -462,10 +463,25 @@ def test_restart_tray_tolerates_no_running_tray(monkeypatch):
 
 
 def test_stop_processes_cmd_spares_itself_and_matches_the_pattern():
-    cmd = deploy.stop_processes_cmd("*pathswitch*tray.py*")
+    cmd = deploy.stop_processes_cmd(deploy.TRAY_PATTERN)
     assert cmd[:3] == ["powershell", "-NoProfile", "-Command"]
     assert "$_.ProcessId -ne $PID" in cmd[3]
-    assert "-like '*pathswitch*tray.py*' }" in cmd[3]
+    assert "$_.Name -like 'python*'" in cmd[3]
+    assert f"-like '{deploy.TRAY_PATTERN}' }}" in cmd[3]
+
+
+@pytest.mark.parametrize("script", ["tray.py", "watcher.py"])
+def test_only_the_installed_script_is_taken_for_pathswitch(script):
+    """2026-12-25: a deploy took an agent whose command line named pathswitch's tray.py for
+    an open tray, killed it, and opened a tray the owner had closed."""
+    pattern = {"tray.py": deploy.TRAY_PATTERN, "watcher.py": deploy.WATCHER_PATTERN}[script]
+
+    def taken(command_line):
+        return fnmatch.fnmatchcase(command_line.lower(), pattern.lower())
+
+    assert taken(rf'"C:\py\pythonw.exe" "C:\Program Files\pathswitch\scripts\{script}"')
+    assert not taken(f'claude.exe --prompt "kill pathswitch\'s {script}, then deploy"')
+    assert not taken(rf"C:\code\pathswitch\.venv\Scripts\python.exe -m pytest tests\test_{script}")
 
 
 def test_install_keeps_wifi_beside_ethernet_with_the_policy_value_zero():
