@@ -48,7 +48,10 @@ ROOT = Path(__file__).resolve().parent.parent
 INSTALL_DIR = Path(r"C:\Program Files\pathswitch")
 TASK_NAME = lifetime.TASK
 TRAY_TASK = "pathswitch-tray"
-TRAY_PATTERN = "*pathswitch*tray.py*"
+# The installed scripts by their full path. Until 2026-12-25 "*pathswitch*tray.py*" also took
+# any process that only named them, and a deploy stopped it and opened a tray nobody had open.
+TRAY_PATTERN = rf"*{INSTALL_DIR}\scripts\tray.py*"
+WATCHER_PATTERN = rf"*{INSTALL_DIR}\scripts\watcher.py*"
 START_MENU = Path(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs")
 SHORTCUT = START_MENU / "pathswitch.lnk"
 OLD_SHORTCUT = START_MENU / "pathswitch tray.lnk"  # until 2026-12-24
@@ -332,7 +335,7 @@ def install(args: argparse.Namespace, report: dict) -> None:
 
     # Stop the old watcher first; the new one adopts any routed game it left.
     _run(["schtasks", "/End", "/TN", TASK_NAME])
-    _run(stop_processes_cmd("*pathswitch*watcher.py*"))
+    _run(stop_processes_cmd(WATCHER_PATTERN))
     report["steps"].append("stopped old watcher")
 
     pkg = INSTALL_DIR / "pathswitch"
@@ -395,19 +398,20 @@ def restart_tray() -> None:
 
 
 def find_processes_cmd(pattern: str, then: str = "$_.ProcessId") -> list[str]:
-    """powershell argv doing ``then`` (printing the pid) for every process whose command line
-    is ``-like`` pattern."""
+    """powershell argv doing ``then`` (printing the pid) for every Python process whose command
+    line is ``-like`` pattern."""
     return [
         "powershell",
         "-NoProfile",
         "-Command",
         "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and "
-        f"$_.CommandLine -like '{pattern}' }} | ForEach-Object {{ {then} }}",
+        f"$_.Name -like 'python*' -and $_.CommandLine -like '{pattern}' }} | "
+        f"ForEach-Object {{ {then} }}",
     ]
 
 
 def stop_processes_cmd(pattern: str) -> list[str]:
-    """powershell argv stopping every process whose command line is ``-like`` pattern."""
+    """powershell argv stopping every Python process whose command line is ``-like`` pattern."""
     return find_processes_cmd(pattern, "Stop-Process -Id $_.ProcessId -Force")
 
 
