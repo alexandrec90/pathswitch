@@ -1,0 +1,29 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`).
+#
+# QA of 2026-12-25 deferred to it: two promises made with the owner's request below need a
+# real routed D2R session, and the owner was using the PC. It reads the watcher's log and the
+# tray's (checks/lifecycle_check.py). .devkit-queue/tray-in-game-and-deploys-1225.toml brings
+# both cases about once nobody is at the PC; the owner's own play counts as well.
+
+request = "\"pathswitch tray: this is only the icon and its menu.\" - there wouldn't be much point to only controlling whether the icon shows up. Can you please have it control the entire process? If I run it manually, that should also start both. Quitting from tray should similarly end both. [Promised with it, in #60: a tray that crashes does not cut a routed game, the watcher holds the connection until the game exits, then ends; and in a routed game the menu says that quitting disconnects it.]"
+symptom = "Now that the watcher ends with the tray, a tray crash would drop a running game, and a Quit during one drops it by design: neither had been seen on a real game by 2026-12-25."
+asked = "2026-12-24"
+on = "DESKTOP-ML5F3PJ"
+case = "seen"
+
+run = [
+  '"{python}" "{checkout}\checks\lifecycle_check.py" game',
+]
+
+# Both have happened: a real game went on, routed, after the tray was gone, until it exited
+# (games_held); and pathswitch was quit during one from a menu that warned (quits_warned).
+[measure.seen]
+min = 2
+
+# Routed games cut off because the tray was gone.
+[measure.games_cut]
+max = 0
+
+# Quits during a routed game whose menu entry did not say that it disconnects the game.
+[measure.quits_unwarned]
+max = 0

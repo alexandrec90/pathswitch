@@ -299,16 +299,18 @@ class Tray:
         u.AppendMenuW(h, MF_SEPARATOR, 0, None)
         u.AppendMenuW(h, MF_STRING, CMD_TOGGLE, traystate.toggle_label(self.switch_on))
         u.AppendMenuW(h, MF_STRING, CMD_LOG, "Open log")
-        u.AppendMenuW(h, MF_STRING, CMD_QUIT, traystate.quit_label(self.game_on))
+        quit_label = traystate.quit_label(self.game_on)
+        u.AppendMenuW(h, MF_STRING, CMD_QUIT, quit_label)
         pt = w.POINT()
         u.GetCursorPos(ctypes.byref(pt))
         u.SetForegroundWindow(self.hwnd)
         cmd = u.TrackPopupMenu(h, TPM_RIGHTBUTTON | TPM_RETURNCMD, pt.x, pt.y, 0, self.hwnd, None)
         u.PostMessageW(self.hwnd, WM_NULL, 0, 0)
         u.DestroyMenu(h)
-        self.command(cmd)
+        self.command(cmd, quit_label)
 
-    def command(self, cmd: int) -> None:
+    def command(self, cmd: int, quit_label: str) -> None:
+        """Do what the owner chose; ``quit_label`` is what Quit read in the menu."""
         if cmd == CMD_TOGGLE:
             want = not self.switch_on
             if write_switch(want):
@@ -329,7 +331,7 @@ class Tray:
                 os.startfile(LOG_PATH)  # noqa: S606 - opens the log in the owner's editor
         elif cmd == CMD_QUIT:
             write_switch(self.switch_on, quitting=True)
-            log_line("QUIT by the owner", dt.datetime.now())
+            log_line(f"QUIT by the owner: {quit_label}", dt.datetime.now())
             self.user32.DestroyWindow(self.hwnd)
 
     def _wndproc(self, hwnd: int, msg: int, wparam: int, lparam: int) -> int:

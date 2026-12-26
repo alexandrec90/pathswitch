@@ -912,6 +912,18 @@ def test_ended_follows_the_tray_and_logs_why(w, monkeypatch):
     assert said == ["ENDING: the owner quit pathswitch"]
 
 
+def test_ended_says_once_that_it_holds_a_game_without_a_tray(w, monkeypatch):
+    follower, said = lifetime.Follower(), []
+    monkeypatch.setattr(w, "log", said.append)
+    monkeypatch.setattr(watcher.lifetime, "tray_open", lambda: False)
+    w.dry, w.game_on = False, True
+    assert not any(watcher.ended(w, follower, now) for now in (0.0, 11.0, 12.0))
+    assert said == ["HOLDING: the tray is not open, but a game is routed"]
+    w.game_on = False
+    assert watcher.ended(w, follower, 13.0) is True
+    assert said[1:] == ["ENDING: the tray is not open"]
+
+
 def test_bring_up_starts_the_tunnel_before_reading_the_networks(w, monkeypatch):
     said = []
     monkeypatch.setattr(w, "log", said.append)

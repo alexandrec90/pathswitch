@@ -91,16 +91,18 @@ class Follower:
 
     def __init__(self) -> None:
         self.gone_since: float | None = None
+        self.holding = False  # going on without a tray, for a routed game alone
 
     def ending(self, now: float, is_open: bool, quit_asked: bool, game_on: bool) -> str | None:
         """Why the watcher should end now, or None to go on."""
         if is_open:
-            self.gone_since = None
+            self.gone_since, self.holding = None, False
             return None
         if quit_asked:
             return "the owner quit pathswitch"
         if self.gone_since is None:
             self.gone_since = now
-        if game_on or now - self.gone_since < GRACE_S:
+        if now - self.gone_since < GRACE_S:
             return None
-        return "the tray is not open"
+        self.holding = game_on
+        return None if game_on else "the tray is not open"
