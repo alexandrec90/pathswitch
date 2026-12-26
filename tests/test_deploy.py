@@ -1,4 +1,5 @@
 import argparse
+import datetime as dt
 import json
 import subprocess
 import tomllib
@@ -301,6 +302,7 @@ def target(tmp_path, monkeypatch):
     monkeypatch.setattr(deploy, "CONTROL_PATH", tmp_path / "data" / "control.json")
     monkeypatch.setattr(deploy, "ARTIFACT", tmp_path / "logs" / "deploy.json")
     monkeypatch.setattr(deploy, "OLD_SHORTCUT", tmp_path / "pathswitch tray.lnk")
+    monkeypatch.setattr(deploy, "DEPLOY_LOG", tmp_path / "netlog" / "deploy.log")
     run = FakeRun()
     monkeypatch.setattr(deploy, "_run", run)
     return run
@@ -356,6 +358,47 @@ def test_install_leaves_a_tray_that_is_off_closed(target, monkeypatch, pids, res
     deploy.install(ns(relay="5.6.7.8", peer="K", game=["Game.exe=198.51.100.0/24"]), report)
     assert (["schtasks", "/Run", "/TN", "pathswitch-tray"] in target.calls) is restarted
     assert ("tray restarted on the new build" in report["steps"]) is restarted
+
+
+@pytest.mark.parametrize(
+    ("approval", "pids", "want"),
+    [
+        (None, "", ("new", "closed")),
+        ("03" + "00" * 11, "", ("off", "closed")),
+        ("02" + "00" * 11, "4321\n", ("on", "open")),
+    ],
+)
+def test_owner_state_reads_the_entry_and_the_tray(monkeypatch, approval, pids, want):
+    def run(argv):
+        if argv[0] != "reg":
+            return subprocess.CompletedProcess(argv, 0, pids, "")
+        line = f"    pathswitch    REG_BINARY    {approval}\n"
+        return subprocess.CompletedProcess(argv, int(approval is None), line, "")
+
+    monkeypatch.setattr(deploy, "_run", run)
+    assert deploy.owner_state() == want
+
+
+def test_log_install_writes_what_the_check_reads(target):
+    """The deploy writes the line and checks/lifecycle_check.py parses it: one format."""
+    check = load_script("lifecycle_check", "checks/lifecycle_check.py")
+    now = dt.datetime(2026, 12, 26, 3, 0, 0, 5000)
+    deploy.log_install("abc", ("on", "closed"), "on", now)
+    deploy.log_install("abc", ("off", "open"), "on", now)
+    found = check.across_deploys(check.read(deploy.DEPLOY_LOG), [])
+    assert (found["kept_on"], found["choice_changed"], found["not_restarted"]) == (1, 1, 1)
+
+
+def test_main_logs_how_the_install_found_and_left_the_owners_choice(target, monkeypatch):
+    found = iter([("on", "open"), ("off", "open")])
+    monkeypatch.setattr(deploy, "owner_state", lambda: next(found))
+    monkeypatch.setattr(deploy, "install", lambda args, report: deploy.INSTALL_DIR.mkdir())
+    assert deploy.main([]) == 0
+    line = deploy.DEPLOY_LOG.read_text("utf-8")
+    version = (deploy.INSTALL_DIR / "VERSION").read_text("utf-8")
+    assert line.endswith(f" INSTALLED {version}: Startup apps on -> off, tray was open\n")
+    assert deploy.main([]) == 0  # already installed: nothing happened, nothing logged
+    assert deploy.DEPLOY_LOG.read_text("utf-8") == line
 
 
 def test_install_raises_when_the_shortcut_cannot_be_written(target, monkeypatch):

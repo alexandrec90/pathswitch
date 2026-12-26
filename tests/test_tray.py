@@ -199,9 +199,35 @@ def test_quit_marks_the_quit_before_the_tray_goes(monkeypatch):
     done = []
     t.switch_on, t.hwnd = True, 7
     t.user32 = type("U", (), {"DestroyWindow": lambda self, h: done.append(("closed", h))})()
-    monkeypatch.setattr(tray, "log_line", lambda text, now: True)
+    lines = []
+    monkeypatch.setattr(tray, "log_line", lambda text, now: lines.append(text))
     monkeypatch.setattr(
         tray, "write_switch", lambda on, quitting=False: done.append((on, quitting)) or True
     )
-    t.command(tray.CMD_QUIT)
+    t.command(tray.CMD_QUIT, "Quit pathswitch")
     assert done == [(True, True), ("closed", 7)]
+    assert lines == ["QUIT by the owner: Quit pathswitch"]
+
+
+def test_the_menu_logs_the_quit_entry_it_showed(monkeypatch):
+    """A game that starts while the menu is open does not change what the owner read."""
+    t = tray.Tray.__new__(tray.Tray)
+    shown, chosen = [], []
+
+    class User32:
+        def __getattr__(self, _name):
+            return lambda *_a: 0
+
+        def AppendMenuW(self, _menu, _flags, cmd, text):
+            shown.append((cmd, text))
+
+        def TrackPopupMenu(self, *_a):
+            t.game_on = False
+            return tray.CMD_QUIT
+
+    t.user32, t.hwnd, t.current = User32(), 7, None
+    t.switch_on = t.game_on = True
+    monkeypatch.setattr(t, "command", lambda cmd, label: chosen.append((cmd, label)))
+    t.menu()
+    assert chosen == [(tray.CMD_QUIT, "Quit pathswitch (disconnects the running game)")]
+    assert chosen[0] in shown

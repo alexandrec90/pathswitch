@@ -1,0 +1,35 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`).
+#
+# QA of 2026-12-25 deferred to it: the owner controls pathswitch in Windows' Startup apps only
+# if an update leaves that choice alone, and seeing one do so means opening the tray on a
+# desktop the owner was using. Every install writes to C:\ProgramData\netlog\deploy.log how it
+# found the entry and the tray and how it left the entry; the tray logs its own starts
+# (checks/lifecycle_check.py). .devkit-queue/tray-in-game-and-deploys-1225.toml brings both
+# cases about once nobody is at the PC.
+
+request = "This pc is pretty low on memory. Can custom background tasks be off by default? Like TVshell, pathswitch, d2runtracker, pointer link. Can they have entries in the windows \"startup apps\" menu so I can control if they're on or off by default? [Promised with it, in #57: a later deploy keeps whichever choice they made; a tray that is switched off and not running stays closed after a deploy, and one opened by hand is restarted on the new build.]"
+symptom = "By 2026-12-25 every deploy since the entry existed had found it off and the tray closed, so nothing showed that one switched on, or a tray opened by hand, survives an update."
+asked = "2026-12-24"
+on = "DESKTOP-ML5F3PJ"
+case = "seen"
+
+run = [
+  '"{python}" "{checkout}\checks\lifecycle_check.py" deploy',
+]
+
+# Both have happened: an install kept the entry on (kept_on), and one restarted a tray opened
+# by hand while the entry was off (hand_restarted).
+[measure.seen]
+min = 2
+
+# Installs that changed the owner's choice.
+[measure.choice_changed]
+max = 0
+
+# Installs that found a tray open and left none on the new build.
+[measure.not_restarted]
+max = 0
+
+# Installs that opened a tray the owner had off and closed.
+[measure.opened_unasked]
+max = 0

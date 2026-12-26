@@ -14,7 +14,8 @@ that is switched off and not running stays so. Creates the off switch the tray w
 (C:\\ProgramData\\pathswitch\\control.json, modifiable by Users) without ever overwriting
 the owner's setting. Sets the Windows policy that keeps Wi-Fi connected beside Ethernet,
 so the phone hotspot stays available as a backup (the watcher rejoins it, ``--hotspot``).
-Status line on the terminal; details in logs/deploy.json.
+Status line on the terminal; details in logs/deploy.json, and a line per install in
+C:\\ProgramData\\netlog\\deploy.log.
 
     python scripts/deploy.py --relay 203.0.113.7 --peer <key> --game Game.exe=198.51.100.0/24
     python scripts/deploy.py --hotspot "My Phone"   # a saved Wi-Fi profile to rejoin
@@ -27,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import datetime as dt
 import hashlib
 import json
 import shutil
@@ -54,6 +56,7 @@ OLD_SHORTCUT = START_MENU / "pathswitch tray.lnk"  # until 2026-12-24
 # it, so the unelevated tray can start it, and may change nothing about what it runs.
 TASK_ACCESS = "D:(A;;FA;;;BA)(A;;FA;;;SY)(A;;GRGX;;;IU)"
 ARTIFACT = ROOT / "logs" / "deploy.json"
+DEPLOY_LOG = Path(r"C:\ProgramData\netlog\deploy.log")  # one line per install
 # "Minimize the number of simultaneous connections" (WcmSvc): 0 lets Wi-Fi stay up beside
 # Ethernet. Under Windows' default, Wi-Fi that dropped was not rejoined while Ethernet was
 # up, and the game lost its backup network (2026-12-14).
@@ -269,8 +272,10 @@ def main(argv: list[str] | None = None) -> int:
         report["steps"].append("already installed; nothing to do")
     else:
         try:
+            before = owner_state()
             install(args, report)
             stamp.write_text(want, encoding="utf-8")
+            log_install(want, before, owner_state()[0], dt.datetime.now())
             report["ok"] = True
         except INSTALL_ERRORS as e:
             report["error"] = repr(e)
@@ -278,6 +283,27 @@ def main(argv: list[str] | None = None) -> int:
     ARTIFACT.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(("deployed" if report["ok"] else "deploy FAILED") + f" - details in {ARTIFACT}")
     return 0 if report["ok"] else 1
+
+
+def owner_state() -> tuple[str, str]:
+    """What a deploy has to leave as the owner had it: the Startup apps entry, on, off or new
+    (never switched), and the tray, open or closed."""
+    approval = startupapp.value(_run(startupapp.query_cmd(startupapp.APPROVED_KEY)))
+    entry = "new" if approval is None else "off" if startupapp.switched_off(approval) else "on"
+    running = _run(find_processes_cmd(TRAY_PATTERN)).stdout.strip()
+    return entry, "open" if running else "closed"
+
+
+def log_install(version: str, before: tuple[str, str], entry: str, now: dt.datetime) -> None:
+    """Append what this install found and what it left, for checks/lifecycle_check.py: the
+    report in logs/ goes with the deploy's own tree."""
+    stamp = now.strftime("%Y-%m-%d %H:%M:%S.") + f"{now.microsecond // 1000:03d}"
+    DEPLOY_LOG.parent.mkdir(parents=True, exist_ok=True)
+    with DEPLOY_LOG.open("a", encoding="utf-8") as f:
+        f.write(
+            f"{stamp} INSTALLED {version}: Startup apps {before[0]} -> {entry}, "
+            f"tray was {before[1]}\n"
+        )
 
 
 def install(args: argparse.Namespace, report: dict) -> None:

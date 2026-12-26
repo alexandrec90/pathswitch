@@ -485,13 +485,17 @@ def bring_up(w: Watcher) -> None:
 
 
 def ended(w: Watcher, follower: lifetime.Follower, now: float) -> bool:
-    """Whether the tray is gone for good, logged. A dry run follows no tray."""
+    """Whether the tray is gone for good, logged, as is holding a game without one
+    (checks/lifecycle_check.py reads both). A dry run follows no tray."""
     if w.dry:
         return False
     is_open = lifetime.tray_open()
     asked = not is_open and quit_asked(w.guard.control_path)
+    held = follower.holding
     if why := follower.ending(now, is_open, asked, w.game_on):
         w.log(f"ENDING: {why}")
+    elif follower.holding and not held:
+        w.log("HOLDING: the tray is not open, but a game is routed")
     return why is not None
 
 

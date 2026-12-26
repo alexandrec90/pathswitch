@@ -1,0 +1,45 @@
+# Four things QA of 2026-12-25 could not do, because the owner was at the PC: they launch
+# the game and show on the desktop. checks/tray-in-game.toml and
+# checks/deploy-keeps-choice.toml read the logs these steps leave.
+when = "merged"
+on = "DESKTOP-ML5F3PJ"
+agent = """
+Use pathswitch on this PC as its owner would, in the four situations below, so that
+`checks/tray-in-game.toml` and `checks/deploy-keeps-choice.toml` have real evidence to read.
+All of it shows on the desktop and launches a game, so do it only once nobody is at the PC or
+the TV. If somebody is, all through your wait, queue this task again under a new file name.
+
+First, silently: the installed build must log what the checks read. `C:\\Program
+Files\\pathswitch\\VERSION` has to equal `source_hash` in `scripts/deploy.py` at origin's
+default branch. If it does not, install it from this checkout with `python scripts/deploy.py`,
+elevated. An elevated command runs over `ssh` through a fleet peer and back to this PC, whose
+SSH login is an administrator's; `.claude/fixer.md` says how. Note the first byte of the
+`pathswitch` value under
+`HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run` (odd is
+off) and the content of `C:\\ProgramData\\pathswitch\\control.json`: both are the owner's
+choices, and you put both back at the end.
+
+1. A deploy with a tray opened by hand. With the Startup apps entry off, open pathswitch from
+   the Start menu and wait until `C:\\ProgramData\\pathswitch\\status.json` is fresh. Then
+   deploy again, elevated. Unchanged code is not reinstalled unless a flag is given, so pass
+   `--hotspot` with a name already in `hotspots` in `C:\\ProgramData\\pathswitch\\config.json`:
+   it changes nothing there. The tray must come back with a new pid.
+2. A deploy with the entry on. Switch pathswitch on in Settings > Apps > Startup, by its own
+   toggle and not by writing the registry, and deploy again the same way. The toggle must
+   still be on. Switch it back to what the owner had.
+3. The tray crashing during a real game. Check first that there is memory for the game: the
+   run of 2026-12-25 stopped for want of it. With pathswitch open and turned on, start
+   Diablo II Resurrected and wait for `GAME ON` in `C:\\ProgramData\\netlog\\pathswitch.log`.
+   Kill the tray's process (`pythonw.exe` running pathswitch's `tray.py`), leave the game
+   running for a minute, and check that `route print -4` still has the game's routes and the
+   relay still answers through the tunnel. The log must say `HOLDING`. Close the game: the
+   watcher must then end by itself.
+4. Quit during a real game. The same start, but wait 15 s after `GAME ON`, then right-click
+   the icon: Quit must read "Quit pathswitch (disconnects the running game)". Choose it, see
+   the tray, the watcher and the tunnel's service end, and close the game.
+
+Put back the Startup apps entry and `control.json`, and close whatever you opened. Finished is
+`python checks/lifecycle_check.py game` and `python checks/lifecycle_check.py deploy` both
+printing `seen = 2` and 0 for every fault. If pathswitch did something else than described,
+that is a defect: fix it, with the test that would have caught it, and never loosen a check.
+"""

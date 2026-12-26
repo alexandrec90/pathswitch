@@ -36,8 +36,18 @@ def test_a_tray_being_replaced_does_not_end_the_watcher():
 def test_a_crashed_tray_does_not_cut_a_running_game():
     follower = Follower()
     assert ask(follower, 0.0, game_on=True) is None
+    assert follower.holding is False  # a tray being replaced looks the same so far
     assert ask(follower, 3600.0, game_on=True) is None
+    assert follower.holding is True
     assert ask(follower, 3601.0) == "the tray is not open"
+
+
+def test_a_tray_that_comes_back_ends_the_hold():
+    follower = Follower()
+    ask(follower, 0.0, game_on=True)
+    ask(follower, GRACE_S, game_on=True)
+    assert ask(follower, GRACE_S + 1, is_open=True, game_on=True) is None
+    assert follower.holding is False
 
 
 def test_commands_name_the_task_and_the_tunnels_service():
